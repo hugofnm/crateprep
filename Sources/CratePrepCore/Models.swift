@@ -8,7 +8,11 @@ public struct Track: Codable, Hashable, Sendable {
     public var duration: Double?
     public var composer: String?
     public var artworkTemplate: String?
-    // Compléments fournis par l'API iTunes Lookup.
+    /// Code international de l'enregistrement, identique d'un service à l'autre.
+    public var isrc: String?
+    /// Album correspondant sur Deezer, pour compléter les informations.
+    public var deezerAlbumID: Int?
+    // Compléments fournis par l'API iTunes Lookup ou Deezer.
     public var genre: String?
     public var releaseDate: String?
     public var albumArtist: String?
@@ -37,6 +41,21 @@ public struct Track: Codable, Hashable, Sendable {
         guard let url = URL(string: string), url.scheme == "https" else { return nil }
         return url
     }
+
+    /// Prend chez `other`, qui est le même morceau, les informations absentes ici.
+    mutating func complete(with other: Track) {
+        if album.isEmpty {
+            album = other.album
+            albumArtist = albumArtist ?? other.albumArtist
+            releaseDate = releaseDate ?? other.releaseDate
+        }
+        duration = duration ?? other.duration
+        composer = composer ?? other.composer
+        artworkTemplate = artworkTemplate ?? other.artworkTemplate
+        isrc = isrc ?? other.isrc
+        genre = genre ?? other.genre
+        releaseDate = releaseDate ?? other.releaseDate
+    }
 }
 
 /// D'où vient un fichier : ceux du dossier surveillé sont déplacés, les autres sont seulement copiés.
@@ -62,6 +81,13 @@ public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
     public var track: Track
     public var state: TrackState = .missing
     public var rejected: Set<String> = []
+    /// Dans une master playlist : les autres `songID` fusionnés avec ce morceau.
+    public var members: [String]?
+    /// Dans une master playlist : les playlists qui contiennent ce morceau.
+    public var sources: [String]?
+
+    /// Tous les identifiants qui désignent ce morceau.
+    public var songIDs: Set<String> { Set([track.songID] + (members ?? [])) }
 
     public init(id: String, track: Track) {
         self.id = id
@@ -71,15 +97,26 @@ public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
 
 public struct Playlist: Codable, Identifiable, Sendable {
     public var id: String
-    public var url: URL
+    /// Absent pour une master playlist, qui réunit plusieurs liens.
+    public var url: URL?
     public var name: String
     public var curator: String?
     /// Nombre de morceaux annoncé par Apple Music, parfois supérieur à ce que la page publique contient.
     public var announcedCount: Int?
     public var entries: [TrackEntry]
     public var destination: Destination?
+    /// Playlists réunies ; absent pour une playlist ordinaire.
+    public var sources: [PlaylistSource]?
+    /// Paires peut-être en double, à trancher avant de télécharger ou de ranger.
+    public var doubts: [DuplicateDoubt]?
+    public var decisions: [DuplicateDecision]?
+    public var lastSync: Date?
 
-    public init(id: String, url: URL, name: String, curator: String?, announcedCount: Int?, entries: [TrackEntry]) {
+    public var isMaster: Bool { sources != nil }
+    /// Morceaux mis en pause tant qu'un doute n'est pas levé.
+    public var heldIDs: Set<String> { Set((doubts ?? []).flatMap { [$0.first, $0.second] }) }
+
+    public init(id: String, url: URL?, name: String, curator: String?, announcedCount: Int?, entries: [TrackEntry]) {
         self.id = id
         self.url = url
         self.name = name
@@ -91,12 +128,54 @@ public struct Playlist: Codable, Identifiable, Sendable {
     /// Reprend l'avancement d'une version précédente de la même playlist.
     public mutating func inheritProgress(from old: Playlist) {
         destination = old.destination
-        let previous = Dictionary(old.entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        inheritProgress(from: old.entries)
+    }
+
+    /// Reprend l'état des morceaux déjà connus, même si leur identifiant principal a changé après une fusion.
+    public mutating func inheritProgress(from old: [TrackEntry]) {
+        let current = Set(entries.map(\.id))
+        // Un morceau conservé garde son propre avancement : un autre ne peut pas le lui prendre.
+        let reserved = Set(old.map(\.id)).intersection(current)
+        var byKey: [String: [Int]] = [:]
+        for (index, entry) in old.enumerated() {
+            for key in entry.songIDs.union([entry.id]) { byKey[key, default: []].append(index) }
+        }
+        var used: Set<Int> = []
         for index in entries.indices {
-            guard let match = previous[entries[index].id] else { continue }
-            entries[index].state = match.state
-            entries[index].rejected = match.rejected
-            if entries[index].track.genre == nil { entries[index].track = match.track }
+            let id = entries[index].id
+            let found = Set(entries[index].songIDs.union([id]).flatMap { byKey[$0] ?? [] })
+                .filter { !used.contains($0) && (old[$0].id == id || !reserved.contains(old[$0].id)) }.sorted()
+            guard let best = found.max(by: { old[$0].state.progress < old[$1].state.progress }) else { continue }
+            used.formUnion(found)
+            entries[index].state = old[best].state
+            entries[index].rejected = found.reduce(into: []) { $0.formUnion(old[$1].rejected) }
+            if entries[index].track.genre == nil, old[best].track.songID == entries[index].track.songID {
+                entries[index].track = old[best].track
+            }
+        }
+    }
+
+    /// Lignes d'une playlist : un morceau répété reçoit un identifiant distinct (« 12#2 »).
+    public static func entries(from tracks: [Track]) -> [TrackEntry] {
+        var occurrences: [String: Int] = [:]
+        return tracks.map { track in
+            let count = occurrences[track.songID, default: 0]
+            occurrences[track.songID] = count + 1
+            return TrackEntry(id: count == 0 ? track.songID : "\(track.songID)#\(count + 1)", track: track)
+        }
+    }
+}
+
+extension TrackState {
+    /// Du moins au plus avancé.
+    var progress: Int {
+        switch self {
+        case .missing: 0
+        case .review: 1
+        case .failed: 2
+        case .ready: 3
+        case .processing: 4
+        case .done: 5
         }
     }
 }

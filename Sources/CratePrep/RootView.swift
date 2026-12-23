@@ -4,26 +4,32 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @State private var showsImport = false
+    @State private var showsMaster = false
     @State private var toRemove: Playlist?
+    @State private var toRename: Playlist?
+    @State private var newName = ""
 
     var body: some View {
         @Bindable var model = model
         Group {
             if model.playlists.isEmpty {
-                WelcomeView()
+                WelcomeView { showsMaster = true }
             } else {
                 NavigationSplitView {
-                    List(model.playlists, selection: $model.selection) { playlist in
-                        SidebarRow(playlist: playlist)
-                            .contextMenu {
-                                Button("Actualiser") { Task { await model.refresh(playlist.id) } }
-                                Button("Retirer…", role: .destructive) { toRemove = playlist }
-                            }
+                    List(selection: $model.selection) {
+                        let masters = model.playlists.filter(\.isMaster), singles = model.playlists.filter { !$0.isMaster }
+                        if !masters.isEmpty { Section("Master playlists") { rows(masters) } }
+                        if !singles.isEmpty { Section("Playlists") { rows(singles) } }
                     }
                     .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
                     .toolbar {
-                        Button("Ajouter une playlist", systemImage: "plus") { showsImport = true }
-                            .keyboardShortcut("n")
+                        Button("Tout synchroniser", systemImage: "arrow.triangle.2.circlepath") { Task { await model.refreshAll() } }
+                            .help("Récupère les nouveautés de toutes les playlists")
+                            .disabled(!model.refreshing.isEmpty)
+                        Menu("Ajouter", systemImage: "plus") {
+                            Button("Ajouter une playlist…") { showsImport = true }.keyboardShortcut("n")
+                            Button("Nouvelle master playlist…") { showsMaster = true }.keyboardShortcut("n", modifiers: [.command, .shift])
+                        }
                             .popover(isPresented: $showsImport, arrowEdge: .bottom) {
                                 ImportField { showsImport = false }.padding(16).frame(width: 420)
                             }
@@ -37,6 +43,12 @@ struct RootView: View {
                 }
             }
         }
+        .sheet(isPresented: $showsMaster) { SourcesSheet() }
+        .alert("Renommer la master playlist", isPresented: Binding(get: { toRename != nil }, set: { if !$0 { toRename = nil } }), presenting: toRename) { playlist in
+            TextField("Nom", text: $newName)
+            Button("Renommer") { model.rename(playlist.id, to: newName) }
+            Button("Annuler", role: .cancel) {}
+        }
         .alert("Oups", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("OK") {}
         } message: {
@@ -45,22 +57,37 @@ struct RootView: View {
         .confirmationDialog("Retirer « \(toRemove?.name ?? "") » de CratePrep ?",
                             isPresented: Binding(get: { toRemove != nil }, set: { if !$0 { toRemove = nil } }), presenting: toRemove) { playlist in
             Button("Retirer", role: .destructive) { model.remove(playlist.id) }
-        } message: { _ in
-            Text("Les morceaux déjà rangés restent sur la clé.")
+        } message: { playlist in
+            Text(playlist.isMaster ? "Les playlists qu'elle réunit sont retirées aussi. Les morceaux déjà rangés restent sur la clé."
+                : "Les morceaux déjà rangés restent sur la clé.")
+        }
+    }
+
+    private func rows(_ playlists: [Playlist]) -> some View {
+        ForEach(playlists) { playlist in
+            SidebarRow(playlist: playlist)
+                .contextMenu {
+                    Button("Synchroniser") { Task { await model.refresh(playlist.id) } }
+                    if playlist.isMaster { Button("Renommer…") { newName = playlist.name; toRename = playlist } }
+                    Button("Retirer…", role: .destructive) { toRemove = playlist }
+                }
         }
     }
 }
 
 private struct WelcomeView: View {
+    var createMaster: () -> Void
+
     var body: some View {
         VStack(spacing: 28) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 104, height: 104)
             VStack(spacing: 8) {
-                Text("Colle une playlist Apple Music").font(.largeTitle.bold())
-                Text("CratePrep retrouve tes fichiers, complète leurs tags et les range sur ta clé.")
+                Text("Colle une playlist").font(.largeTitle.bold())
+                Text("Apple Music, Deezer ou Spotify : CratePrep retrouve tes fichiers, complète leurs tags et les range sur ta clé.")
                     .foregroundStyle(.secondary)
             }
             ImportField().frame(maxWidth: 520)
+            Button("Réunir plusieurs playlists dans une master playlist…", action: createMaster).buttonStyle(.link)
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -75,7 +102,7 @@ private struct ImportField: View {
 
     var body: some View {
         HStack {
-            TextField("Lien de la playlist", text: $link, prompt: Text("https://music.apple.com/fr/playlist/…"))
+            TextField("Lien de la playlist", text: $link, prompt: Text("Apple Music, Deezer ou Spotify"))
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
                 .focused($focused)
@@ -92,7 +119,7 @@ private struct ImportField: View {
         }
         .onAppear {
             focused = true
-            if let text = NSPasteboard.general.string(forType: .string), (try? PlaylistLink(text)) != nil {
+            if let text = NSPasteboard.general.string(forType: .string), (try? PlaylistLink(text)) != nil || PlaylistLink.isShort(text) {
                 link = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
@@ -116,7 +143,7 @@ private struct SidebarRow: View {
             }
         }
         .padding(.vertical, 3)
-        .badge(tally.review)
+        .badge(tally.review + tally.doubts)
     }
 }
 
@@ -138,10 +165,14 @@ struct Artwork: View {
 
 struct Tally {
     var total = 0, done = 0, active = 0, review = 0, missing = 0
+    /// Morceaux en pause à cause d'un doublon possible.
+    var doubts = 0
 
     init(_ playlist: Playlist) {
+        let held = playlist.heldIDs
         for entry in playlist.entries {
             total += 1
+            if held.contains(entry.id), !entry.state.isFiled { doubts += 1; continue }
             switch entry.state {
             case .done: done += 1
             case .ready, .processing: active += 1

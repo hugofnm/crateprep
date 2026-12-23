@@ -5,32 +5,12 @@ public enum AppleMusicError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidLink: "Ce n'est pas un lien de playlist Apple Music."
+        case .invalidLink: "Ce n'est pas un lien de playlist Apple Music, Deezer ou Spotify."
         case .privatePlaylist: "Cette playlist est privée. Dans Musique, partage-la puis colle le lien de partage."
         case .notFound: "Playlist introuvable. Vérifie qu'elle est bien publique."
         case .unreadable: "La page Apple Music a changé de format, impossible de lire la playlist."
         case .http(let code): "Apple Music a répondu avec une erreur (\(code)). Réessaie dans un instant."
         }
-    }
-}
-
-public struct PlaylistLink: Equatable, Sendable {
-    public let url: URL
-    public let id: String
-    public let storefront: String
-
-    public init(_ text: String) throws {
-        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("music.apple.com") { text = "https://" + text }
-        guard let components = URLComponents(string: text), components.scheme == "https" || components.scheme == "http",
-              components.host == "music.apple.com" else { throw AppleMusicError.invalidLink }
-        let parts = components.path.split(separator: "/").map(String.init)
-        guard parts.contains("playlist"), let last = parts.last else { throw AppleMusicError.invalidLink }
-        if last.hasPrefix("p.") { throw AppleMusicError.privatePlaylist }
-        guard last.wholeMatch(of: #/pl\.[A-Za-z0-9-]+/#) != nil else { throw AppleMusicError.invalidLink }
-        id = last
-        storefront = parts[0].wholeMatch(of: #/[a-z]{2}/#) != nil ? parts[0] : "us"
-        url = URL(string: "https://music.apple.com/\(storefront)/playlist/\(last)")!
     }
 }
 
@@ -66,23 +46,19 @@ public struct AppleMusicClient: Sendable {
         }
         guard let header = items("containerDetailHeaderLockup").first else { throw AppleMusicError.notFound }
 
-        var occurrences: [String: Int] = [:]
-        let entries: [TrackEntry] = items("trackLockup").compactMap { item in
+        let entries = Playlist.entries(from: items("trackLockup").compactMap { item in
             let descriptor = item["contentDescriptor"] as? [String: Any]
             guard descriptor?["kind"] as? String == "song",
                   let songID = (descriptor?["identifiers"] as? [String: Any])?["storeAdamID"] as? String,
                   let title = item["title"] as? String else { return nil }
             let artwork = (item["artwork"] as? [String: Any])?["dictionary"] as? [String: Any]
             let artist = item["artistName"] as? String ?? linkTitles(item["subtitleLinks"]).joined(separator: ", ")
-            let track = Track(songID: songID, title: clean(title), artist: clean(artist),
-                              album: clean(linkTitles(item["tertiaryLinks"]).first ?? ""),
-                              duration: (item["duration"] as? Double).map { $0 / 1000 },
-                              composer: (item["composer"] as? String).map(clean),
-                              artworkTemplate: artwork?["url"] as? String)
-            let count = occurrences[songID, default: 0]
-            occurrences[songID] = count + 1
-            return TrackEntry(id: count == 0 ? songID : "\(songID)#\(count + 1)", track: track)
-        }
+            return Track(songID: songID, title: clean(title), artist: clean(artist),
+                         album: clean(linkTitles(item["tertiaryLinks"]).first ?? ""),
+                         duration: (item["duration"] as? Double).map { $0 / 1000 },
+                         composer: (item["composer"] as? String).map(clean),
+                         artworkTemplate: artwork?["url"] as? String)
+        })
         guard !entries.isEmpty else { throw AppleMusicError.unreadable }
         let name = clean(header["title"] as? String ?? "")
         return Playlist(id: link.id, url: link.url, name: name.isEmpty ? "Playlist" : name,
@@ -94,7 +70,7 @@ public struct AppleMusicClient: Sendable {
         (value as? [[String: Any]] ?? []).compactMap { $0["title"] as? String }
     }
 
-    private static func clean(_ text: String) -> String {
+    static func clean(_ text: String) -> String {
         let scalars = text.unicodeScalars.filter { ![0x200E, 0x200F, 0x202A, 0x202C, 0xFEFF].contains($0.value) }
         return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
     }

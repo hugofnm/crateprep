@@ -2,7 +2,7 @@ import CratePrepCore
 import SwiftUI
 
 private enum Filter: CaseIterable {
-    case all, missing, review, done
+    case all, missing, review, done, duplicates
 
     func label(_ tally: Tally) -> String {
         switch self {
@@ -10,11 +10,14 @@ private enum Filter: CaseIterable {
         case .missing: "Manquants  \(tally.missing)"
         case .review: "À vérifier  \(tally.review)"
         case .done: "Rangés  \(tally.done)"
+        case .duplicates: "Doublons ?  \(tally.doubts)"
         }
     }
 
-    func includes(_ state: TrackState) -> Bool {
-        switch (self, state) {
+    func includes(_ state: TrackState, isHeld: Bool) -> Bool {
+        // Un morceau en pause n'est ni manquant ni à vérifier : il attend un choix.
+        if isHeld, self != .all, !state.isFiled { return false }
+        return switch (self, state) {
         case (.all, _), (.missing, .missing), (.review, .review), (.review, .failed), (.done, .done): true
         default: false
         }
@@ -25,39 +28,88 @@ struct PlaylistView: View {
     @Environment(AppModel.self) private var model
     @State private var filter = Filter.all
     @State private var search = ""
+    /// Morceaux cochés pour le téléchargement.
+    @State private var checked: Set<String> = []
     var playlist: Playlist
 
     var body: some View {
-        let tally = Tally(playlist)
+        let tally = Tally(playlist), held = playlist.heldIDs
+        let newIDs = model.syncReports[playlist.id]?.newIDs ?? []
         let rows = playlist.entries.enumerated().filter { _, entry in
-            filter.includes(entry.state) && (search.isEmpty
+            filter.includes(entry.state, isHeld: held.contains(entry.id)) && (search.isEmpty
                 || "\(entry.track.title) \(entry.track.artist)".localizedStandardContains(search))
         }
         VStack(spacing: 0) {
-            header(tally)
+            header(tally, visible: rows.map(\.element))
             Divider()
-            List(rows, id: \.element.id) { index, entry in
-                TrackRow(number: index + 1, entry: entry, playlist: playlist)
-                    .listRowSeparator(.hidden)
-            }
-            .listStyle(.inset)
-            .overlay {
-                if rows.isEmpty {
-                    ContentUnavailableView(search.isEmpty ? "Rien ici" : "Aucun résultat", systemImage: "music.note")
+            if filter == .duplicates {
+                DuplicatesView(playlist: playlist)
+            } else {
+                List(rows, id: \.element.id) { index, entry in
+                    TrackRow(number: index + 1, entry: entry, playlist: playlist, isNew: newIDs.contains(entry.id),
+                             isHeld: held.contains(entry.id), showDoubt: { filter = .duplicates },
+                             check: showsChecks(tally) ? check(for: entry) : nil, canCheck: canDownload(entry, held: held))
+                        .listRowSeparator(.hidden)
+                }
+                .listStyle(.inset)
+                .overlay {
+                    if rows.isEmpty {
+                        ContentUnavailableView(search.isEmpty ? "Rien ici" : "Aucun résultat", systemImage: "music.note")
+                    }
                 }
             }
         }
         .navigationTitle(playlist.name)
         .searchable(text: $search, prompt: "Titre ou artiste")
         .toolbar {
-            Button("Actualiser", systemImage: "arrow.clockwise") { Task { await model.refresh(playlist.id) } }
-                .help("Relit la playlist sur Apple Music et cherche à nouveau les fichiers")
+            Button("Synchroniser", systemImage: "arrow.triangle.2.circlepath") { Task { await model.refresh(playlist.id) } }
+                .labelStyle(.titleAndIcon)
+                .help("Récupère les morceaux ajoutés depuis la dernière fois et cherche à nouveau les fichiers")
                 .keyboardShortcut("r")
                 .disabled(model.refreshing.contains(playlist.id))
         }
     }
 
-    private func header(_ tally: Tally) -> some View {
+    private func showsChecks(_ tally: Tally) -> Bool { model.settings.soulseek.enabled && tally.missing > 0 }
+
+    private func canDownload(_ entry: TrackEntry, held: Set<String>) -> Bool {
+        entry.state == .missing && model.downloading[entry.id] == nil && !held.contains(entry.id)
+    }
+
+    private func check(for entry: TrackEntry) -> Binding<Bool> {
+        Binding {
+            checked.contains(entry.id) && canDownload(entry, held: playlist.heldIDs)
+        } set: { on in
+            if on { checked.insert(entry.id) } else { checked.remove(entry.id) }
+        }
+    }
+
+    private func downloadBar(visible: [TrackEntry]) -> some View {
+        let held = playlist.heldIDs
+        let available = visible.filter { canDownload($0, held: held) }
+        let chosen = playlist.entries.filter { checked.contains($0.id) && canDownload($0, held: held) }
+        return HStack {
+            Toggle("Tout sélectionner", isOn: Binding {
+                !available.isEmpty && available.allSatisfy { checked.contains($0.id) }
+            } set: { on in
+                if on { checked.formUnion(available.map(\.id)) } else { checked.subtract(available.map(\.id)) }
+            })
+            .toggleStyle(.checkbox)
+            .disabled(available.isEmpty)
+            .help("Coche les morceaux manquants affichés")
+            Spacer()
+            Button(chosen.isEmpty ? "Télécharger la sélection" : "Télécharger la sélection (\(chosen.count))",
+                   systemImage: "arrow.down.circle") {
+                for entry in chosen { model.downloadTrack(entry, in: playlist.id) }
+                checked = []
+            }
+            .disabled(chosen.isEmpty || model.slskdStatus != .running)
+            .help(model.slskdStatus == .running ? "Télécharger les morceaux cochés via Soulseek"
+                : "Soulseek n'est pas connecté : vérifie les réglages")
+        }
+    }
+
+    private func header(_ tally: Tally, visible: [TrackEntry]) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
                 Artwork(track: playlist.entries.first?.track, size: 84)
@@ -66,6 +118,7 @@ struct PlaylistView: View {
                     Text(summary(tally)).foregroundStyle(.secondary)
                     ProgressView(value: Double(tally.done), total: Double(max(tally.total, 1)))
                         .accessibilityLabel("Morceaux rangés")
+                    if let status = syncStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
                 }
             }
             HStack(spacing: 10) {
@@ -76,28 +129,46 @@ struct PlaylistView: View {
                 Spacer()
                 if model.isScanning { ProgressView().controlSize(.small).help("Recherche des fichiers…") }
             }
+            if let sources = playlist.sources { SourcesBar(playlist: playlist, sources: sources) }
+            ForEach(model.syncReports[playlist.id]?.failures ?? [], id: \.self) { notice("Synchronisation impossible. \($0)") }
+            if tally.doubts > 0, filter != .duplicates {
+                HStack {
+                    notice("\(tally.doubts) morceau\(tally.doubts > 1 ? "x" : "") en pause : peut-être des doublons. Tranche avant de télécharger.")
+                    Button("Vérifier") { filter = .duplicates }.controlSize(.small)
+                }
+            }
             if model.inboxUnreadable {
                 notice("CratePrep ne peut pas lire le dossier surveillé. Autorise l'accès dans Réglages Système › Confidentialité et sécurité › Fichiers et dossiers, ou choisis-en un autre dans les réglages de l'app.")
             }
-            if let announced = playlist.announcedCount, announced > tally.total {
-                notice("Apple Music annonce \(announced) titres, mais sa page n'en donne que \(tally.total) (clips vidéo ou titres indisponibles exclus).")
+            ForEach(truncated, id: \.self) { notice($0) }
+            Picker("Filtre", selection: $filter) {
+                ForEach(Filter.allCases.filter { $0 != .duplicates || playlist.isMaster }, id: \.self) { Text($0.label(tally)).tag($0) }
             }
-            HStack {
-                Picker("Filtre", selection: $filter) {
-                    ForEach(Filter.allCases, id: \.self) { Text($0.label(tally)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                if model.settings.soulseek.enabled && tally.missing > 0 {
-                    Button("Tout télécharger", systemImage: "arrow.down.circle") {
-                        model.downloadAllMissing(in: playlist.id)
-                    }
-                    .help("Télécharger tous les morceaux manquants via Soulseek")
-                    .controlSize(.small)
-                }
-            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if showsChecks(tally), filter != .duplicates { downloadBar(visible: visible) }
         }
         .padding(20)
+    }
+
+    private var syncStatus: String? {
+        if model.refreshing.contains(playlist.id) { return "Synchronisation…" }
+        guard let date = playlist.lastSync else { return nil }
+        let when = "Synchronisée \(date.formatted(.relative(presentation: .named)))"
+        return model.syncReports[playlist.id].map { "\(when) · \($0.summary)" } ?? when
+    }
+
+    /// Un message par playlist que son service ne montre pas en entier.
+    private var truncated: [String] {
+        let lists = playlist.sources?.map { (name: "« \($0.name) »", url: Optional($0.url), announced: $0.announcedCount, count: $0.tracks.count) }
+            ?? [(name: "cette playlist", url: playlist.url, announced: playlist.announcedCount, count: playlist.entries.count)]
+        return lists.compactMap { list in
+            guard let announced = list.announced, announced > list.count, let service = MusicService(host: list.url?.host()) else { return nil }
+            if service == .spotify {
+                return "Spotify ne montre publiquement que les 100 premiers titres : \(list.count) lus sur \(announced) pour \(list.name). Répartis-la en playlists de 100 titres et réunis-les dans une master playlist."
+            }
+            return "\(service.label) annonce \(announced) titres pour \(list.name), mais n'en donne que \(list.count) (clips vidéo ou titres indisponibles exclus)."
+        }
     }
 
     private func summary(_ tally: Tally) -> String {
@@ -108,8 +179,9 @@ struct PlaylistView: View {
     }
 
     private func notice(_ text: String) -> some View {
+        // Pas de `fixedSize` : mesuré à la largeur minimale, le texte ferait déborder toute la fenêtre.
         Label(text, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(4).help(text)
     }
 
     private func folderChip(icon: String, title: String, value: String, prominent: Bool = false) -> some View {
@@ -160,13 +232,31 @@ private struct TrackRow: View {
     var number: Int
     var entry: TrackEntry
     var playlist: Playlist
+    var isNew: Bool
+    var isHeld: Bool
+    var showDoubt: () -> Void
+    /// Absent quand il n'y a rien à télécharger dans la playlist.
+    var check: Binding<Bool>?
+    var canCheck: Bool
 
     var body: some View {
         HStack(spacing: 12) {
+            if let check {
+                // Reste invisible sur les autres lignes, pour garder les colonnes alignées.
+                Toggle("Sélectionner \(entry.track.title)", isOn: check)
+                    .toggleStyle(.checkbox).labelsHidden()
+                    .opacity(canCheck ? 1 : 0).disabled(!canCheck).accessibilityHidden(!canCheck)
+            }
             Text("\(number)").monospacedDigit().foregroundStyle(.tertiary).frame(width: 30, alignment: .trailing)
             Artwork(track: entry.track, size: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.track.title).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(entry.track.title).lineLimit(1)
+                    if isNew {
+                        Text("Nouveau").font(.caption2.bold()).foregroundStyle(.tint)
+                            .padding(.horizontal, 6).padding(.vertical, 1).background(.tint.opacity(0.15), in: .capsule)
+                    }
+                }
                 Text(entry.track.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 detail
             }
@@ -210,6 +300,15 @@ private struct TrackRow: View {
     }
 
     @ViewBuilder private var status: some View {
+        if isHeld, !entry.state.isFiled {
+            Button("Doublon ?", systemImage: "square.on.square") { showDoubt() }
+                .controlSize(.small).help("En pause : dis d'abord si c'est un doublon")
+        } else {
+            stateView
+        }
+    }
+
+    @ViewBuilder private var stateView: some View {
         switch entry.state {
         case .missing:
             if let progress = model.downloading[entry.id] {

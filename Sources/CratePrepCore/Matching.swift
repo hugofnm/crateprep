@@ -196,7 +196,7 @@ public struct TrackMatcher: Sendable {
         var versions: Set<String>
     }
 
-    private struct Target {
+    fileprivate struct Target {
         var key: String
         var track: Track
         var rejected: Set<String>
@@ -277,7 +277,7 @@ public struct TrackMatcher: Sendable {
         return Match(entryKey: target.key, candidate: candidate, verdict: verdict, score: score)
     }
 
-    private static func format(_ seconds: Double) -> String {
+    fileprivate static func format(_ seconds: Double) -> String {
         let total = Int(seconds.rounded())
         return "\(total / 60):\(String(format: "%02d", total % 60))"
     }
@@ -290,14 +290,14 @@ public struct TrackMatcher: Sendable {
     }
 
     /// Nom d'artiste comparable : sans « The », sans espaces, sans suffixe de chaîne YouTube.
-    private static func artistKey(_ text: String) -> String {
+    fileprivate static func artistKey(_ text: String) -> String {
         var key = TextNormalizer.normalize(text)
         if key.hasPrefix("the ") { key.removeFirst(4) }
         for suffix in ["vevo", " topic"] where key.hasSuffix(suffix) && key.count > suffix.count { key.removeLast(suffix.count) }
         return key.filter { $0 != " " }
     }
 
-    private static func artistScore(_ target: Target, _ artist: String?) -> Double {
+    fileprivate static func artistScore(_ target: Target, _ artist: String?) -> Double {
         guard let artist, !artist.isEmpty else { return 0.5 }
         let full = artistKey(artist)
         if full == target.fullArtist { return 1 }
@@ -364,5 +364,77 @@ public struct TrackMatcher: Sendable {
             }
         }
         return readings
+    }
+}
+
+public enum DuplicateVerdict: Equatable, Sendable {
+    case same
+    case doubt(String)
+    case different
+}
+
+/// Un morceau de playlist prêt à être comparé à d'autres, y compris d'un autre service.
+public struct ComparableTrack: Sendable {
+    public let track: Track
+    private let target: TrackMatcher.Target
+
+    /// Mentions qui ne changent que la longueur : souvent le même morceau pour un DJ, à lui de choisir.
+    private static let lengthOnly: Set<String> = ["extended", "club"]
+
+    public init(_ track: Track) {
+        self.track = track
+        target = TrackMatcher.Target(key: "", track: track, rejected: [], title: ParsedTitle(track.title),
+                                     artists: TrackMatcher.artists(track.artist),
+                                     fullArtist: TrackMatcher.artistKey(track.artist), words: [])
+    }
+
+    /// Deux morceaux sans clé commune ne peuvent pas être des doublons : inutile de les comparer.
+    var keys: Set<String> {
+        var keys: Set<String> = []
+        for form in target.title.forms {
+            // « The » ou « of » rapprocheraient tout : ils ne comptent que s'il n'y a rien d'autre.
+            let telling = form.tokens.subtracting(TitleWords.neutral)
+            keys.formUnion(telling.isEmpty ? form.tokens : telling)
+            // Début et fin rattrapent une faute de frappe ou une graphie collée.
+            var compact = Substring(form.compact)
+            if compact.hasPrefix("the"), compact.count > 5 { compact = compact.dropFirst(3) }
+            keys.insert("^\(compact.prefix(3))")
+            keys.insert("$\(compact.suffix(3))")
+        }
+        if let isrc = track.isrc, !isrc.isEmpty { keys.insert("isrc:\(isrc.uppercased())") }
+        return keys
+    }
+
+    public func compare(to other: ComparableTrack) -> DuplicateVerdict {
+        if track.songID == other.track.songID { return .same }
+        if let isrc = track.isrc, !isrc.isEmpty, isrc.caseInsensitiveCompare(other.track.isrc ?? "") == .orderedSame { return .same }
+
+        let title = target.title.similarity(to: other.target.title)
+        guard title >= 0.75 else { return .different }
+        let gap: Double? = if let a = track.duration, let b = other.track.duration, a > 0, b > 0 { abs(a - b) } else { nil }
+        let isClose = gap.map { $0 <= 5 } ?? true
+        let isIdenticalLength = gap.map { $0 <= 2 } ?? false
+        let versions = target.title.versions, otherVersions = other.target.title.versions
+        let artist = max(TrackMatcher.artistScore(target, other.track.artist), TrackMatcher.artistScore(other.target, track.artist))
+
+        guard artist >= 0.75 else {
+            // Un remix est parfois crédité à l'artiste d'origine, parfois au remixeur.
+            let isSameRemix = title >= 0.95 && !versions.isEmpty && versions == otherVersions && isIdenticalLength
+            return isSameRemix ? .doubt("Même remix, artiste différent") : .different
+        }
+        let versionGap = versions.symmetricDifference(otherVersions)
+        if !versionGap.isEmpty {
+            return isIdenticalLength || versionGap.isSubset(of: Self.lengthOnly) ? .doubt("Version peut-être différente") : .different
+        }
+        if target.title.numbers != other.target.title.numbers {
+            return isIdenticalLength ? .doubt("Numéro ou partie à confirmer") : .different
+        }
+        if title < 0.88 { return isClose ? .doubt("Titre approchant") : .different }
+        if artist < 0.85 { return isClose ? .doubt("Artiste à confirmer") : .different }
+        guard let gap else { return .doubt("Durée inconnue") }
+        if gap > 5 {
+            return .doubt("Durée différente (\(TrackMatcher.format(track.duration!)) et \(TrackMatcher.format(other.track.duration!)))")
+        }
+        return .same
     }
 }
