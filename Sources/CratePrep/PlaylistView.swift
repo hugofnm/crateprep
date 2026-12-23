@@ -82,11 +82,20 @@ struct PlaylistView: View {
             if let announced = playlist.announcedCount, announced > tally.total {
                 notice("Apple Music annonce \(announced) titres, mais sa page n'en donne que \(tally.total) (clips vidéo ou titres indisponibles exclus).")
             }
-            Picker("Filtre", selection: $filter) {
-                ForEach(Filter.allCases, id: \.self) { Text($0.label(tally)).tag($0) }
+            HStack {
+                Picker("Filtre", selection: $filter) {
+                    ForEach(Filter.allCases, id: \.self) { Text($0.label(tally)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if model.settings.soulseek.enabled && tally.missing > 0 {
+                    Button("Tout télécharger", systemImage: "arrow.down.circle") {
+                        model.downloadAllMissing(in: playlist.id)
+                    }
+                    .help("Télécharger tous les morceaux manquants via Soulseek")
+                    .controlSize(.small)
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
         }
         .padding(20)
     }
@@ -203,7 +212,20 @@ private struct TrackRow: View {
     @ViewBuilder private var status: some View {
         switch entry.state {
         case .missing:
-            Text("Manquant").font(.callout).foregroundStyle(.tertiary)
+            if let progress = model.downloading[entry.id] {
+                DownloadStatusView(progress: progress) { model.cancelDownload(entry.id) }
+            } else if model.settings.soulseek.enabled {
+                HStack(spacing: 6) {
+                    Text("Manquant").font(.callout).foregroundStyle(.tertiary)
+                    Button("Chercher", systemImage: "arrow.down.circle") {
+                        model.downloadTrack(entry, in: playlist.id)
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .help("Télécharger via Soulseek")
+                }
+            } else {
+                Text("Manquant").font(.callout).foregroundStyle(.tertiary)
+            }
         case .review:
             HStack(spacing: 6) {
                 Button("Non") { model.reject(entry, in: playlist.id) }
@@ -226,6 +248,32 @@ private struct TrackRow: View {
                 Button("Réessayer") { model.retry(entry, in: playlist.id) }
             }
             .controlSize(.small)
+        }
+    }
+}
+
+private struct DownloadStatusView: View {
+    var progress: DownloadProgress
+    var cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch progress.status {
+            case .searching:
+                ProgressView().controlSize(.small)
+                Text("Recherche…").font(.callout).foregroundStyle(.orange)
+            case .downloading:
+                ProgressView().controlSize(.small)
+                Text("Téléchargement…").font(.callout).foregroundStyle(.blue)
+            case .waiting:
+                Image(systemName: "arrow.down.circle").foregroundStyle(.blue)
+                Text("En file d'attente").font(.callout).foregroundStyle(.secondary)
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
+                Text(message).font(.callout).foregroundStyle(.red).lineLimit(1)
+            }
+            Button("Annuler", systemImage: "xmark.circle") { cancel() }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
         }
     }
 }

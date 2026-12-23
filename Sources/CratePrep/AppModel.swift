@@ -6,6 +6,7 @@ struct AppSettings: Codable, Equatable {
     var inbox = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads").path
     var libraryFolders = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music").path]
     var trashOriginals = true
+    var soulseek = SoulseekSettings()
 }
 
 private struct SavedState: Codable {
@@ -34,12 +35,23 @@ final class AppModel {
             guard settings != oldValue, !isLoading else { return }
             save()
             if settings.inbox != oldValue.inbox { watchInbox() }
+            if settings.soulseek.username != oldValue.soulseek.username
+                || settings.soulseek.password != oldValue.soulseek.password
+                || settings.inbox != oldValue.inbox {
+                scheduleSlskdRestart()
+            }
             requestScan(library: true)
         }
     }
 
+    /// Morceaux en cours de téléchargement via Soulseek (clé = entry ID).
+    private(set) var downloading: [String: DownloadProgress] = [:]
+    private(set) var slskdStatus = SlskdStatus.stopped
+    private(set) var slskdInstalling = false
+
     @ObservationIgnored private var isLoading = false
     @ObservationIgnored private let client = AppleMusicClient()
+    @ObservationIgnored private let slskd = SlskdClient()
     @ObservationIgnored private let index = AudioIndex()
     @ObservationIgnored private let filer = Filer()
     @ObservationIgnored private var watcher: FolderWatcher?
@@ -47,6 +59,9 @@ final class AppModel {
     @ObservationIgnored private var wantsScan = false
     @ObservationIgnored private var wantsLibraryScan = false
     @ObservationIgnored private let stateFile: URL
+    @ObservationIgnored private var slskdRestart: Task<Void, Never>?
+    @ObservationIgnored private var activeSearches: [String: String] = [:]
+    @ObservationIgnored private(set) var slskdManager: SlskdManager!
 
     init() {
         // CRATEPREP_DATA permet d'essayer l'app sans toucher aux vraies données.
@@ -54,10 +69,16 @@ final class AppModel {
             ?? URL.applicationSupportDirectory.appendingPathComponent("CratePrep")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         stateFile = folder.appendingPathComponent("state.json")
+        slskdManager = SlskdManager(appSupport: folder)
         load()
         selection = playlists.first?.id
         refreshVolumes()
         watchInbox()
+        if settings.soulseek.enabled { Task { await startSlskd() } }
+        let manager = slskdManager!
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            manager.stop()
+        }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -478,6 +499,147 @@ final class AppModel {
         return error.localizedDescription
     }
 
+    // MARK: - Soulseek
+
+    private var slskdConnection: SlskdConnection {
+        SlskdConnection(host: slskdManager.hostURL, apiKey: slskdManager.apiKey)
+    }
+
+    func installSlskd() async {
+        guard !slskdInstalling else { return }
+        slskdInstalling = true
+        slskdStatus = .installing("")
+        do {
+            try await slskdManager.install { [weak self] message in
+                Task { @MainActor in self?.slskdStatus = .installing(message) }
+            }
+            slskdInstalling = false
+            await startSlskd()
+        } catch {
+            slskdInstalling = false
+            slskdStatus = .error(Self.describe(error))
+        }
+    }
+
+    func startSlskd() async {
+        let s = settings.soulseek
+        guard s.enabled, !s.username.isEmpty, !s.password.isEmpty else {
+            slskdStatus = .stopped
+            return
+        }
+        if !slskdManager.isInstalled {
+            slskdStatus = .notInstalled
+            return
+        }
+        slskdStatus = .starting
+        do {
+            try slskdManager.writeConfig(username: s.username, password: s.password, downloadDir: settings.inbox)
+            try slskdManager.start()
+            try await slskdManager.waitForLogin()
+            slskdStatus = .running
+        } catch {
+            slskdStatus = .error(Self.describe(error))
+        }
+    }
+
+    func stopSlskd() {
+        slskdManager.stop()
+        slskdStatus = .stopped
+    }
+
+    /// Attend la fin de la saisie, pour ne pas s'identifier à chaque lettre tapée.
+    private func scheduleSlskdRestart() {
+        slskdRestart?.cancel()
+        guard settings.soulseek.enabled, slskdStatus == .running || slskdStatus == .starting else { return }
+        slskdRestart = Task {
+            repeat {
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+            } while slskdStatus == .starting
+            guard settings.soulseek.enabled, slskdStatus != .stopped else { return }
+            await restartSlskd()
+        }
+    }
+
+    func restartSlskd() async {
+        stopSlskd()
+        await startSlskd()
+    }
+
+    func downloadTrack(_ entry: TrackEntry, in playlistID: String) {
+        guard settings.soulseek.enabled, slskdStatus == .running, downloading[entry.id] == nil else { return }
+        downloading[entry.id] = DownloadProgress(status: .searching)
+        Task { await performDownload(entry, in: playlistID) }
+    }
+
+    func downloadAllMissing(in playlistID: String) {
+        guard let playlist = playlist(playlistID), settings.soulseek.enabled, slskdStatus == .running else { return }
+        for entry in playlist.entries where entry.state == .missing && downloading[entry.id] == nil {
+            downloading[entry.id] = DownloadProgress(status: .searching)
+            Task { await performDownload(entry, in: playlistID) }
+        }
+    }
+
+    func cancelDownload(_ entryID: String) {
+        if let searchID = activeSearches.removeValue(forKey: entryID) {
+            Task { await slskd.deleteSearch(searchID, connection: slskdConnection) }
+        }
+        downloading.removeValue(forKey: entryID)
+    }
+
+    private func performDownload(_ entry: TrackEntry, in playlistID: String) async {
+        let conn = slskdConnection
+        let query = "\(entry.track.artist) \(entry.track.title)"
+        do {
+            let searchID = try await slskd.search(query, connection: conn)
+            activeSearches[entry.id] = searchID
+            downloading[entry.id] = DownloadProgress(status: .searching)
+
+            var best: SlskdPicker.Scored?
+            // slskd peut ne livrer les résultats qu'à la fin de la recherche : on attend jusqu'à une minute.
+            for attempt in 0..<20 {
+                try await Task.sleep(for: .seconds(attempt < 3 ? 2 : 3))
+                guard downloading[entry.id] != nil else { return }
+                let results = try await slskd.searchResults(searchID, connection: conn)
+                if let responses = results.responses {
+                    best = SlskdPicker.bestFile(from: responses, track: entry.track, preferences: settings.soulseek)
+                }
+                let done = results.isCompleted
+                if best != nil && (done || attempt >= 4) { break }
+                if done { break }
+            }
+
+            activeSearches.removeValue(forKey: entry.id)
+            await slskd.deleteSearch(searchID, connection: conn)
+
+            guard let pick = best else {
+                downloading[entry.id] = DownloadProgress(status: .failed("Aucun résultat"))
+                scheduleDownloadCleanup(entry.id)
+                return
+            }
+
+            downloading[entry.id] = DownloadProgress(status: .downloading, detail: pick.file.displayName)
+
+            let request = SlskdDownloadRequest(filename: pick.file.filename, size: pick.file.size)
+            try await slskd.download(username: pick.username, files: [request], connection: conn)
+
+            downloading[entry.id] = DownloadProgress(status: .waiting, detail: pick.file.displayName)
+            scheduleDownloadCleanup(entry.id)
+        } catch {
+            guard downloading[entry.id] != nil else { return }
+            downloading[entry.id] = DownloadProgress(status: .failed(Self.describe(error)))
+            scheduleDownloadCleanup(entry.id)
+        }
+    }
+
+    private func scheduleDownloadCleanup(_ entryID: String) {
+        Task {
+            try? await Task.sleep(for: .seconds(30))
+            if case .waiting = downloading[entryID]?.status { downloading.removeValue(forKey: entryID) }
+            if case .failed = downloading[entryID]?.status { downloading.removeValue(forKey: entryID) }
+        }
+    }
+
     // MARK: - Volumes et surveillance
 
     private func refreshVolumes() {
@@ -548,4 +710,24 @@ extension TrackState {
         default: false
         }
     }
+}
+
+struct DownloadProgress: Equatable {
+    enum Status: Equatable {
+        case searching
+        case downloading
+        case waiting
+        case failed(String)
+    }
+    var status: Status
+    var detail: String?
+}
+
+enum SlskdStatus: Equatable {
+    case stopped
+    case notInstalled
+    case installing(String)
+    case starting
+    case running
+    case error(String)
 }
