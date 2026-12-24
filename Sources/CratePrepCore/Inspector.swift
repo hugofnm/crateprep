@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 
 /// Ce qu'on sait d'un fichier rangé.
@@ -9,10 +10,20 @@ public struct FileReport: Codable, Hashable, Sendable {
     public var doubt: String?
     public var hasCover: Bool
     public var isDamaged: Bool
+    /// Secondes de silence au début et à la fin, `nil` avant leur mesure.
+    public var leadingSilence: Double?
+    public var trailingSilence: Double?
     /// L'utilisateur s'en contente.
     public var isAccepted = false
 
-    public var hasProblem: Bool { !isAccepted && (isDamaged || doubt != nil || !hasCover) }
+    /// Un fondu de sortie finit souvent par quelques secondes presque muettes.
+    public var hasLongSilence: Bool { (leadingSilence ?? 0) >= 3 || (trailingSilence ?? 0) >= 6 }
+    public var hasProblem: Bool { !isAccepted && (isDamaged || doubt != nil || !hasCover || hasLongSilence) }
+
+    /// Le même constat, à la mesure près.
+    public func isSameFinding(as other: FileReport) -> Bool {
+        doubt == other.doubt && hasCover == other.hasCover && isDamaged == other.isDamaged && hasLongSilence == other.hasLongSilence
+    }
 }
 
 public enum FileInspector {
@@ -27,6 +38,7 @@ public enum FileInspector {
             if isTruncatedWAV(url) { throw TagError.incomplete }
             report.isLossless = try decode(url)
             if report.isLossless { report.doubt = SpectrumCheck.fakeLossless(url) }
+            (report.leadingSilence, report.trailingSilence) = try silences(url)
         } catch {
             guard FileManager.default.fileExists(atPath: url.path) else { return nil }
             report.isDamaged = true
@@ -45,6 +57,47 @@ public enum FileInspector {
             guard buffer.frameLength > 0 else { throw TagError.incomplete }
         }
         return id == kAudioFormatFLAC || id == kAudioFormatAppleLossless
+    }
+
+    /// Durée sous -60 dB au début et à la fin du fichier.
+    static func silences(_ url: URL) throws -> (leading: Double, trailing: Double) {
+        let file = try AVAudioFile(forReading: url), rate = file.processingFormat.sampleRate, limit: Float = 0.001
+        // Un dixième de seconde suffit comme précision.
+        let step = AVAudioFrameCount(rate / 10)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: step) else { throw TagError.incomplete }
+        func isSilent() -> Bool {
+            guard let channels = buffer.floatChannelData else { return false }
+            return (0..<Int(buffer.format.channelCount)).allSatisfy { channel in
+                vDSP.maximumMagnitude(UnsafeBufferPointer(start: channels[channel], count: Int(buffer.frameLength))) < limit
+            }
+        }
+        var leading: AVAudioFramePosition = 0
+        file.framePosition = 0
+        while file.framePosition < file.length {
+            try file.read(into: buffer, frameCount: step)
+            guard buffer.frameLength > 0, isSilent() else { break }
+            leading = file.framePosition
+        }
+        if leading >= file.length { return (Double(leading) / rate, 0) }
+        // Par blocs de deux secondes lus à l'endroit : reculer dans un MP3 coûte cher.
+        var end = file.length, trailing: AVAudioFramePosition = 0
+        let block = AVAudioFramePosition(rate * 2)
+        while end > leading {
+            let start = max(leading, end - block)
+            file.framePosition = start
+            var quietFrom: AVAudioFramePosition? = nil
+            while file.framePosition < end {
+                let position = file.framePosition
+                try file.read(into: buffer, frameCount: min(step, AVAudioFrameCount(end - position)))
+                guard buffer.frameLength > 0 else { break }
+                if isSilent() { quietFrom = quietFrom ?? position } else { quietFrom = nil }
+            }
+            guard let quietFrom else { break }
+            trailing = file.length - quietFrom
+            if quietFrom > start { break }
+            end = start
+        }
+        return (Double(leading) / rate, Double(trailing) / rate)
     }
 
     private static func isTruncatedWAV(_ url: URL) -> Bool {

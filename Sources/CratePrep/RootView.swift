@@ -58,6 +58,20 @@ struct RootView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if let notice = model.notice {
+                HStack(spacing: 14) {
+                    Text(notice.text).lineLimit(2)
+                    if let id = notice.undoID { Button("Annuler") { model.undo(id) } }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.regularMaterial, in: .capsule)
+                .shadow(radius: 8, y: 2)
+                .padding(20)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: model.notice)
         .sheet(isPresented: $showsMaster) { SourcesSheet() }
         .sheet(item: $model.manualSearch) { SearchSheet(search: $0) }
         .alert("Renommer la master playlist", isPresented: Binding(get: { toRename != nil }, set: { if !$0 { toRename = nil } }), presenting: toRename) { playlist in

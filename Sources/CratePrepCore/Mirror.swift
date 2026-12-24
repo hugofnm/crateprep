@@ -5,8 +5,8 @@ public enum MirrorError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unreadable: "La clé n'a pas pu être lue en entier."
-        case .notEnoughSpace(let bytes): "Il manque \(bytes.formatted(.byteCount(style: .file))) dans le dossier de sauvegarde."
+        case .unreadable: "Le contenu à copier n'a pas pu être lu en entier."
+        case .notEnoughSpace(let bytes): "Il manque \(bytes.formatted(.byteCount(style: .file))) à destination."
         }
     }
 }

@@ -8,6 +8,7 @@ struct AppSettings: Codable, Equatable {
     var trashOriginals = true
     /// Un morceau commun à plusieurs playlists n'est rangé qu'une fois.
     var avoidsCopies = true
+    var syncsOnLaunch = true
     var soulseek = SoulseekSettings()
 
     init() {}
@@ -19,6 +20,7 @@ struct AppSettings: Codable, Equatable {
         libraryFolders = try box.decodeIfPresent([String].self, forKey: .libraryFolders) ?? libraryFolders
         trashOriginals = try box.decodeIfPresent(Bool.self, forKey: .trashOriginals) ?? trashOriginals
         avoidsCopies = try box.decodeIfPresent(Bool.self, forKey: .avoidsCopies) ?? avoidsCopies
+        syncsOnLaunch = try box.decodeIfPresent(Bool.self, forKey: .syncsOnLaunch) ?? syncsOnLaunch
         soulseek = try box.decodeIfPresent(SoulseekSettings.self, forKey: .soulseek) ?? soulseek
     }
 }
@@ -44,6 +46,22 @@ struct EntryKey: Hashable, Identifiable {
     var id: String { "\(playlist)\n\(entry)" }
 }
 
+/// Une action qu'on peut encore annuler.
+struct UndoAction: Identifiable {
+    let id = UUID()
+    var label: String
+    /// Fichiers à garder tant que l'annulation est possible.
+    var files: [String] = []
+    var undo: @MainActor () -> Void
+}
+
+/// Message bref en bas de la fenêtre.
+struct Notice: Equatable {
+    var id = UUID()
+    var text: String
+    var undoID: UUID?
+}
+
 struct ExternalVolume: Identifiable, Hashable {
     var url: URL
     var name: String
@@ -57,6 +75,8 @@ final class AppModel {
     private(set) var blacklist: [Track] = []
     var manualSearch: ManualSearch?
     private(set) var volumes: [ExternalVolume] = []
+    /// Clés que macOS ne sait pas écrire, comme le NTFS : elles peuvent être formatées.
+    private(set) var readOnlyVolumes: [ExternalVolume] = []
     private(set) var isScanning = false
     private(set) var isImporting = false
     private(set) var refreshing: Set<String> = []
@@ -77,6 +97,7 @@ final class AppModel {
             }
             var others = settings
             others.soulseek = old
+            others.syncsOnLaunch = oldValue.syncsOnLaunch
             if others != oldValue || new.cacheFolder != old.cacheFolder { requestScan(library: true) }
             if new.autoDownload, !old.autoDownload { downloadMissing() }
         }
@@ -112,7 +133,18 @@ final class AppModel {
     /// Fichiers téléchargés pour un morceau précis, en attente d'analyse (clé = entry ID).
     @ObservationIgnored private var delivered: [String: (path: String, date: Date)] = [:]
     /// Un morceau vient d'être rangé : la sauvegarde suit quand tout est calme.
-    @ObservationIgnored private var hasFiled = false
+    private(set) var hasFiled = false
+    /// Playlists dont macOS refuse de montrer le dossier.
+    private(set) var deniedIDs: Set<String> = []
+    /// Place libre pour chaque playlist, relevée pendant l'analyse.
+    private(set) var freeSpace: [String: Int64] = [:]
+    /// Vérification d'une clé avant départ.
+    private(set) var preparation: String?
+    /// Clé en cours de formatage.
+    private(set) var formatting: String?
+    private(set) var undoActions: [UndoAction] = []
+    private(set) var notice: Notice?
+    @ObservationIgnored private var launchSynced: Set<String> = []
     @ObservationIgnored private var backupTask: Task<Void, Never>?
     @ObservationIgnored private var exclusionFinder = ExclusionFinder()
     @ObservationIgnored private var sweepScheduled = false
@@ -132,6 +164,7 @@ final class AppModel {
         backups = BackupCenter(log: log, folder: folder)
         load()
         backups.onChange = { [weak self] in self?.save() }
+        backups.onRestore = { [weak self] old, new in self?.moveKey(from: old, to: new) }
         downloads.settings = settings.soulseek
         downloads.onFinish = { [weak self] item, file, doubt in
             self?.receive(file.resolvingSymlinksInPath().path, for: item, doubt: doubt)
@@ -166,7 +199,9 @@ final class AppModel {
                     self?.refreshVolumes()
                     self?.requeueFailures()
                     self?.requestScan(library: true)
-                    if name == NSWorkspace.didMountNotification { self?.backups.startAutomatic() }
+                    guard name == NSWorkspace.didMountNotification else { return }
+                    self?.backups.startAutomatic()
+                    self?.syncOnLaunch()
                 }
             }
         }
@@ -176,6 +211,7 @@ final class AppModel {
         }
         requestScan(library: true)
         backups.startAutomatic()
+        syncOnLaunch()
         Task { [weak self] in
             while true {
                 try? await Task.sleep(for: .seconds(600))
@@ -212,7 +248,8 @@ final class AppModel {
     }
 
     /// Récupère les morceaux ajoutés depuis la dernière fois.
-    func refresh(_ id: String) async {
+    /// `quietly` : une erreur va dans le journal, sans fenêtre.
+    func refresh(_ id: String, quietly: Bool = false) async {
         guard let playlist = playlist(id), !isOffline(playlist), refreshing.insert(id).inserted else { return }
         defer { refreshing.remove(id) }
         requeueFailures()
@@ -223,7 +260,23 @@ final class AppModel {
             try await fetch(PlaylistLink(url.absoluteString))
             guard let updated = self.playlist(id) else { return }
             syncReports[id] = SyncReport(newIDs: Set(updated.entries.map(\.id)).subtracting(before))
-        } catch { alert = Self.describe(error) }
+        } catch {
+            if quietly { log.warning("\(playlist.name) : synchronisation impossible. \(Self.describe(error))") } else { alert = Self.describe(error) }
+        }
+    }
+
+    /// Une fois par ouverture, dès que la clé de la playlist est là.
+    private func syncOnLaunch() {
+        guard settings.syncsOnLaunch else { return }
+        let ids = playlists.filter { !isOffline($0) && !launchSynced.contains($0.id) }.map(\.id)
+        launchSynced.formUnion(ids)
+        guard !ids.isEmpty else { return }
+        Task {
+            for id in ids {
+                await refresh(id, quietly: true)
+                if let report = syncReports[id], !report.newIDs.isEmpty, let name = playlist(id)?.name { log.info("\(name) : \(report.summary)") }
+            }
+        }
     }
 
     func refreshAll() async {
@@ -262,7 +315,7 @@ final class AppModel {
     /// La clé de cette playlist est débranchée : on peut encore chercher et télécharger, mais pas la modifier.
     func isOffline(_ playlist: Playlist) -> Bool {
         _ = mountRevision
-        return playlist.destination.map { $0.resolve() == nil } ?? false
+        return playlist.destination.map { $0.resolve() == nil || deniedIDs.contains(playlist.id) } ?? false
     }
 
     private func isEditable(_ id: String) -> Bool { playlist(id).map { !isOffline($0) } ?? true }
@@ -436,6 +489,17 @@ final class AppModel {
         volume.url.appendingPathComponent(FileNaming.folderName(for: playlist.name, id: playlist.id), isDirectory: true)
     }
 
+    /// Une clé vient d'être recréée : les playlists la suivent, avec les mêmes noms de fichiers.
+    private func moveKey(from old: Destination, to new: Destination) {
+        for p in playlists.indices {
+            guard let destination = playlists[p].destination, destination.isOnSameVolume(as: old) else { continue }
+            playlists[p].destination = destination.moved(to: new)
+        }
+        save()
+        requestScan(library: true)
+        show("« \(new.volumeName) » est restaurée")
+    }
+
     func chooseDestination(for playlist: Playlist, keyIsLost: Bool = false) {
         let panel = Self.folderPanel(message: "Où ranger les morceaux de « \(playlist.name) » ?")
         panel.directoryURL = playlist.destination?.resolve() ?? volumes.first?.url
@@ -456,12 +520,32 @@ final class AppModel {
 
     /// `playlistID` limite le refus à une playlist ; sans lui, il vaut partout.
     func blacklist(_ entries: [TrackEntry], onlyIn playlistID: String? = nil) {
+        var added: Set<String> = []
         editBlacklist(of: playlistID) { list in
-            for entry in entries where !list.contains(where: { $0.songID == entry.track.songID }) { list.append(entry.track) }
+            for entry in entries where !list.contains(where: { $0.songID == entry.track.songID }) {
+                list.append(entry.track)
+                added.insert(entry.track.songID)
+            }
         }
+        let before = playlists
         let place = playlist(playlistID).map { " de \($0.name)" } ?? ""
         for entry in entries { log.info("Liste noire\(place) : \(entry.track.artist) – \(entry.track.title)") }
         exclusionsChanged()
+        guard !added.isEmpty else { return }
+        // Les fichiers déjà trouvés pour ces morceaux reviennent avec eux.
+        let lost = before.flatMap { playlist in
+            playlist.entries.filter { old in
+                old.state.path != nil && self.playlist(playlist.id)?.entries.first { $0.id == old.id }?.state != old.state
+            }.map { (key: EntryKey(playlist: playlist.id, entry: $0.id), entry: $0) }
+        }
+        let label = entries.count == 1 ? "« \(entries[0].track.title) » en liste noire" : "\(entries.count) morceaux en liste noire"
+        offerUndo(label, files: lost.compactMap(\.entry.state.path)) { [weak self] in
+            guard let self else { return }
+            self.editBlacklist(of: playlistID) { list in list.removeAll { added.contains($0.songID) } }
+            self.exclusionsChanged()
+            for item in lost { _ = self.bringBack(item.entry, at: item.key) }
+            self.save()
+        }
     }
 
     /// Retire aussi les versions identiques venues d'un autre service.
@@ -518,13 +602,25 @@ final class AppModel {
 
     func accept(_ entry: TrackEntry, in id: String) {
         guard case .review(let path, let origin, _) = entry.state else { return }
-        update(id, entry.id) { $0.state = .ready(path: path, origin: origin) }
+        update(id, entry.id) {
+            $0.state = .ready(path: path, origin: origin)
+            $0.fake = nil
+        }
         save()
         startWorker()
     }
 
-    func reject(_ entry: TrackEntry, in id: String) {
+    /// `isRefusal` : l'utilisateur a dit non à ce fichier, au lieu d'en choisir un autre.
+    func reject(_ entry: TrackEntry, in id: String, isRefusal: Bool = true) {
         guard let path = entry.state.path else { return }
+        // Le morceau manque à nouveau : on doit pouvoir relancer sa recherche.
+        if downloads[entry.id]?.phase == .done { downloads.cancel(entry.id) }
+        var blocked: String?
+        if isRefusal, settings.soulseek.blocksFakeSenders, let fake = entry.fake, fake.path == path,
+           !settings.soulseek.blockedUsers.contains(fake.username) {
+            block(fake.username)
+            blocked = fake.username
+        }
         update(id, entry.id) {
             $0.rejected.insert(path)
             $0.withdraw()
@@ -532,6 +628,214 @@ final class AppModel {
         preview.stop()
         save()
         requestScan(library: true)
+        guard isRefusal else { return }
+        offerUndo("Fichier refusé pour « \(entry.track.title) »\(blocked.map { ", \($0) bloqué" } ?? "")", files: [path]) { [weak self] in
+            guard let self else { return }
+            if let blocked { self.settings.soulseek.blockedUsers.removeAll { $0 == blocked } }
+            if !self.bringBack(entry, at: EntryKey(playlist: id, entry: entry.id)) {
+                self.alert = "Ce fichier n'est plus disponible, ou le morceau a changé entre-temps."
+            }
+            self.save()
+        }
+    }
+
+    // MARK: - Annulation
+
+    private func offerUndo(_ label: String, files: [String] = [], _ undo: @escaping @MainActor () -> Void) {
+        let action = UndoAction(label: label, files: files, undo: undo)
+        undoActions.append(action)
+        if undoActions.count > 20 { undoActions.removeFirst() }
+        show(label, undo: action.id)
+    }
+
+    /// Annule la dernière action, ou celle du message affiché.
+    func undo(_ id: UUID? = nil) {
+        guard let index = id.map({ id in undoActions.firstIndex { $0.id == id } }) ?? undoActions.indices.last else { return }
+        let action = undoActions.remove(at: index)
+        notice = nil
+        log.info("Annulé : \(action.label)")
+        action.undo()
+    }
+
+    private func show(_ text: String, undo: UUID? = nil) {
+        let notice = Notice(text: text, undoID: undo)
+        self.notice = notice
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            if self?.notice == notice { self?.notice = nil }
+        }
+    }
+
+    /// Rend à un morceau le fichier qu'il avait, s'il est encore libre.
+    private func bringBack(_ old: TrackEntry, at key: EntryKey) -> Bool {
+        guard let path = old.state.path, Self.exists(path), let now = playlist(key.playlist)?.entries.first(where: { $0.id == key.entry }),
+              now.exclusion == nil, now.state == .missing || (old.replaces != nil && now.state.isFiled),
+              !playlists.contains(where: { $0.entries.contains { $0.state.path == path } }) else { return false }
+        update(key.playlist, key.entry) {
+            $0.rejected.remove(path)
+            $0.state = old.state
+            $0.replaces = old.replaces
+            $0.isExtended = old.isExtended
+            $0.fake = old.fake
+        }
+        startWorker()
+        return true
+    }
+
+    /// Remet l'ancien fichier à la place de celui qui l'a remplacé.
+    private func undoReplacement(_ key: EntryKey, trashed: URL, old: String, new: String, report: FileReport?, in folder: URL) {
+        guard playlist(key.playlist)?.entries.first(where: { $0.id == key.entry })?.state == .done(fileName: new) else {
+            alert = "Ce morceau a changé entre-temps."
+            return
+        }
+        preview.stop()
+        Task {
+            do {
+                try await filer.restore(trashed, as: old, replacing: new, in: folder)
+                update(key.playlist, key.entry) {
+                    $0.state = .done(fileName: old)
+                    $0.replaces = nil
+                    $0.isExtended = Track.isExtended(old) ? true : nil
+                    $0.report = report
+                }
+                hasFiled = true
+                save()
+                requestScan(library: false)
+            } catch { alert = "Annulation impossible. \(Self.describe(error))" }
+        }
+    }
+
+    // MARK: - Départ
+
+    /// Playlists rangées sur ce volume.
+    func playlists(on volume: ExternalVolume) -> [Playlist] { playlists.filter { $0.destination?.isVolume(volume) == true } }
+
+    func isBusy(_ volume: ExternalVolume) -> Bool {
+        isScanning || !inspectionQueue.isEmpty || preparation != nil || formatting != nil
+            || playlists(on: volume).contains { Tally($0).active > 0 }
+            || backups.backups.contains { backups.isRunning($0.id) }
+    }
+
+    /// Contrôle les fichiers qui ne l'ont pas été, puis met la sauvegarde à jour.
+    func prepare(_ volume: ExternalVolume) async {
+        guard preparation == nil else { return }
+        defer { preparation = nil }
+        preparation = "Contrôle des fichiers…"
+        inspect(playlists(on: volume).flatMap { playlist in
+            playlist.entries.filter { $0.state.isFiled && $0.currentReport?.leadingSilence == nil }
+                .map { EntryKey(playlist: playlist.id, entry: $0.id) }
+        })
+        while !inspectionQueue.isEmpty || isScanning { try? await Task.sleep(for: .milliseconds(300)) }
+        preparation = "Sauvegarde…"
+        let copies = backups.backups.filter { $0.source.isVolume(volume) }.map(\.id)
+        backupTask?.cancel()
+        hasFiled = false
+        for id in copies { backups.start(id) }
+        while copies.contains(where: { backups.isRunning($0) }) { try? await Task.sleep(for: .milliseconds(300)) }
+    }
+
+    func eject(_ volume: ExternalVolume) async {
+        guard !isBusy(volume) else { return }
+        preview.stop()
+        do {
+            try await Task.detached { try NSWorkspace.shared.unmountAndEjectDevice(at: volume.url) }.value
+            show("Tu peux retirer « \(volume.name) »")
+        } catch { alert = "« \(volume.name) » est encore utilisée. Ferme les apps qui s'en servent, rekordbox par exemple, puis réessaie." }
+    }
+
+    /// Change le nom de la clé : les playlists et les sauvegardes la suivent.
+    func rename(_ volume: ExternalVolume, _ disk: KeyDisk, to name: String) async {
+        guard !isBusy(volume), let old = Destination(folder: volume.url) else { return }
+        preview.stop()
+        do {
+            let url = try await Task.detached { try disk.rename(volume: volume.url, to: name) }.value
+            refreshVolumes()
+            guard let new = Destination(folder: url) else { return }
+            for p in playlists.indices {
+                guard let destination = playlists[p].destination, destination.isOnSameVolume(as: old) else { continue }
+                playlists[p].destination = destination.moved(to: new)
+            }
+            backups.rename(old, to: new)
+            // Ces annulations visent des fichiers par leur ancien chemin.
+            undoActions = []
+            save()
+            requestScan(library: true)
+            log.info("Clé « \(old.volumeName) » renommée « \(new.volumeName) »")
+            show("La clé s'appelle maintenant « \(new.volumeName) »")
+        } catch {
+            log.error(Self.describe(error))
+            alert = Self.describe(error)
+        }
+    }
+
+    /// Efface la clé, puis y remet les dossiers des playlists et, au choix, le contenu de la sauvegarde.
+    func format(_ volume: ExternalVolume, _ disk: KeyDisk, name: String, adding ids: Set<String>, restoring backupID: String?) async {
+        guard !isBusy(volume) else { return }
+        if let backupID {
+            // On n'efface que si la copie est là, et ailleurs que sur ce disque.
+            guard let backup = backups.backups.first(where: { $0.id == backupID }), let copy = backup.resolveTarget(),
+                  FileManager.default.fileExists(atPath: copy.path), !disk.volumes.contains(backup.target.volumeName) else {
+                alert = "La sauvegarde n'est pas accessible. Rien n'a été effacé."
+                return
+            }
+        }
+        formatting = volume.id
+        defer { formatting = nil }
+        preview.stop()
+        let moved = playlists(on: volume).map(\.id)
+        // Un remplacement annulable vise une corbeille qui va disparaître.
+        undoActions = []
+        log.info("Formatage de « \(volume.name) » (\(disk.identifier), \(disk.size.formatted(.byteCount(style: .file))))")
+        let root: URL
+        do { root = try await Task.detached { try disk.erase(volume: volume.url, named: name) }.value } catch {
+            log.error(Self.describe(error))
+            alert = Self.describe(error)
+            return
+        }
+        refreshVolumes()
+        guard let key = Destination(folder: root) else {
+            alert = "La clé est formatée, mais illisible. Débranche-la puis rebranche-la."
+            return
+        }
+        log.info("« \(key.volumeName) » est formatée en FAT32")
+        for id in moved + ids {
+            guard let playlist = playlist(id) else { continue }
+            let place = playlist.destination?.moved(to: key).relativePath ?? FileNaming.folderName(for: playlist.name, id: id)
+            let folder = place.isEmpty ? root : root.appendingPathComponent(place, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // Avec une sauvegarde, les morceaux gardent leur état jusqu'à leur retour.
+            if backupID == nil || !moved.contains(id) { setDestination(folder, for: id, keyIsLost: true) }
+        }
+        if let backupID { backups.restore(backupID, to: key) } else { show("« \(key.volumeName) » est prête") }
+    }
+
+    /// Place à prévoir pour ce qui n'est pas encore rangé.
+    func neededSpace(for playlists: [Playlist], in format: AudioPreference) -> Int64 {
+        playlists.reduce(0) { sum, playlist in
+            let tracks = playlist.entries.filter { $0.exclusion == nil && !$0.state.isFiled && $0.replaces == nil }.map(\.track)
+            return sum + SpaceEstimate.bytes(for: tracks, extended: playlist.prefersExtended == true, format: format, rules: settings.soulseek.conversionRules)
+        }
+    }
+
+    private var mainFormat: AudioPreference { settings.soulseek.preferredFormats.first ?? .aiff }
+
+    /// Ce qui manque ne tiendra pas, en comptant toutes les playlists de la même clé.
+    func usage(of volume: ExternalVolume) async -> KeyUsage? {
+        let folders = playlists(on: volume).compactMap { playlist in playlist.destination?.resolve().map { (id: playlist.id, name: playlist.name, url: $0) } }
+        return await Task.detached(priority: .utility) { KeyUsage(volume: volume.url, folders: folders) }.value
+    }
+
+    func isShortOfSpace(_ playlist: Playlist) -> Bool {
+        guard let free = freeSpace[playlist.id], let destination = playlist.destination else { return false }
+        return neededSpace(for: playlists.filter { $0.destination?.isOnSameVolume(as: destination) == true }, in: mainFormat) > free
+    }
+
+    func spaceSummary(for playlists: [Playlist]) -> String {
+        let style = ByteCountFormatStyle(style: .file)
+        var text = "Environ \(neededSpace(for: playlists, in: mainFormat).formatted(style)) à prévoir en \(mainFormat.label)"
+        if mainFormat != .mp3 { text += " (\(neededSpace(for: playlists, in: .mp3).formatted(style)) en MP3)" }
+        if let free = playlists.compactMap({ freeSpace[$0.id] }).first { text += ", \(free.formatted(style)) libres" }
+        return text
     }
 
     func retry(_ entry: TrackEntry, in id: String) {
@@ -625,8 +929,7 @@ final class AppModel {
            let url = file(of: entry, in: key.playlist) {
             var report = await Task.detached(priority: .utility) { await FileInspector.inspect(url, fileName: name) }.value
             // Ce qui a été accepté le reste, tant que le problème est le même.
-            if let old = entry.currentReport, old.isAccepted, old.doubt == report?.doubt, old.hasCover == report?.hasCover,
-               old.isDamaged == report?.isDamaged { report?.isAccepted = true }
+            if let old = entry.currentReport, old.isAccepted, let new = report, old.isSameFinding(as: new) { report?.isAccepted = true }
             if let report { update(key.playlist, key.entry) { $0.report = report } }
         }
         if inspectionQueue.first == key { inspectionQueue.removeFirst() }
@@ -690,7 +993,34 @@ final class AppModel {
         }
     }
 
+    /// macOS peut demander l'autorisation de lire un dossier : la question se pose ici, sans figer la fenêtre.
+    private func openFolders() async {
+        let folders = playlists.compactMap { playlist in playlist.destination?.resolve().map { (playlist.id, $0) } }
+        let others = [inboxURL] + libraryURLs
+        let (denied, free) = await Task.detached { () -> (Set<String>, [String: Int64]) in
+            var denied: Set<String> = [], free: [String: Int64] = [:]
+            for (id, folder) in folders {
+                do { _ = try FileManager.default.contentsOfDirectory(atPath: folder.path) } catch let error as CocoaError {
+                    if error.code == .fileReadNoPermission { denied.insert(id) }
+                } catch {}
+                free[id] = Self.freeSpace(at: folder)
+            }
+            for folder in others { _ = try? FileManager.default.contentsOfDirectory(atPath: folder.path) }
+            return (denied, free)
+        }.value
+        if denied != deniedIDs { deniedIDs = denied }
+        if free != freeSpace { freeSpace = free }
+    }
+
+    /// Le dossier d'une playlist n'existe parfois pas encore : son volume répond à sa place.
+    private nonisolated static func freeSpace(at folder: URL) -> Int64? {
+        var url = folder
+        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
+        return (try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity.map(Int64.init)
+    }
+
     private func scan(library: Bool) async {
+        await openFolders()
         checkFiles()
         propagateDuplicates()
         if library { await findAlreadyFiled() }
@@ -726,10 +1056,12 @@ final class AppModel {
     /// Un faux « sans perte » demande toujours l'avis de l'utilisateur.
     private func receive(_ path: String, for item: DownloadItem, doubt: String?) {
         let isExtended = item.gotExtended ? true : nil
+        let fake = doubt == nil ? nil : item.sender.map { FakeSource(path: path, username: $0) }
         for playlist in playlists {
             guard let entry = playlist.entries.first(where: { $0.id == item.id }), entry.replaces != nil, entry.state.isFiled else { continue }
             update(playlist.id, entry.id) {
                 $0.isExtended = isExtended
+                $0.fake = fake
                 $0.state = doubt.map { .review(path: path, origin: .inbox, reason: $0.prefix(1).uppercased() + $0.dropFirst()) }
                     ?? .ready(path: path, origin: .inbox)
             }
@@ -741,7 +1073,7 @@ final class AppModel {
         if item.isChosen || item.gotExtended || doubt != nil {
             for playlist in playlists {
                 guard let entry = playlist.openEntries.first(where: { $0.id == item.id }) else { continue }
-                update(playlist.id, entry.id) { $0.isExtended = isExtended }
+                update(playlist.id, entry.id) { $0.isExtended = isExtended; $0.fake = fake }
                 if let doubt {
                     update(playlist.id, entry.id) {
                         $0.state = .review(path: path, origin: .inbox, reason: doubt.prefix(1).uppercased() + doubt.dropFirst())
@@ -762,7 +1094,7 @@ final class AppModel {
         // Sans playlist, rien ne dit à quoi servent ces fichiers.
         guard !playlists.isEmpty else { return }
         let kept = Set(playlists.flatMap(\.entries).compactMap(\.state.path) + delivered.values.map(\.path)
-                       + downloads.heldFiles.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
+                       + undoActions.flatMap(\.files) + downloads.heldFiles.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
         var swept = AudioScanner.sweep(cacheURL, olderThan: 120, keeping: kept)
         if !downloads.isBusy {
             let doubtful = AudioScanner.sweep(doubtfulURL, olderThan: 120, keeping: kept)
@@ -800,7 +1132,8 @@ final class AppModel {
     /// Un fichier effacé ou déplacé à la main redevient manquant, sauf si son volume est débranché.
     private func checkFiles() {
         for p in playlists.indices {
-            let folder = playlists[p].destination?.resolve()
+            // Un dossier interdit paraîtrait vide.
+            let folder = deniedIDs.contains(playlists[p].id) ? nil : playlists[p].destination?.resolve()
             for e in playlists[p].entries.indices {
                 // Un fichier refusé puis effacé peut revenir, corrigé, sous le même nom.
                 let gone = playlists[p].entries[e].rejected.filter { !Self.exists($0) && Self.volumeIsMounted($0) }
@@ -977,12 +1310,12 @@ final class AppModel {
     /// Range le prochain fichier prêt. Renvoie `false` quand il n'y a plus rien à faire.
     private func fileNext() async -> Bool {
         for playlist in playlists {
-            guard let destination = playlist.destination, let folder = destination.resolve() else { continue }
+            guard !deniedIDs.contains(playlist.id), let destination = playlist.destination, let folder = destination.resolve() else { continue }
             let held = playlist.heldIDs
             for entry in playlist.entries where entry.exclusion == nil && !held.contains(entry.id) {
                 guard case .ready(let path, let origin) = entry.state, Self.volumeIsMounted(path) else { continue }
                 update(playlist.id, entry.id) { $0.state = .processing(path: path, origin: origin) }
-                let state: TrackState
+                let state: TrackState, trashed = TrashedFile()
                 // Le cache ne garde jamais un morceau rangé.
                 let isDownload = isDownload(path)
                 let trashes = origin == .inbox && (settings.trashOriginals || isDownload)
@@ -996,7 +1329,7 @@ final class AppModel {
                                                     trashOriginal: trashes, permanently: isDownload,
                                                     rules: rules, replacing: old) { [log] text in
                         Task { @MainActor in log.info("\(label) : \(text)") }
-                    }
+                    } trashed: { trashed.url = $0 }
                     hasFiled = true
                     log.info("Rangé : \(name)")
                     state = .done(fileName: name)
@@ -1022,6 +1355,13 @@ final class AppModel {
                     }
                 }
                 if case .done = state { inspect([EntryKey(playlist: playlist.id, entry: entry.id)]) }
+                if case .done(let name) = state, !changed, let oldName = entry.replaces, let url = trashed.url {
+                    let key = EntryKey(playlist: playlist.id, entry: entry.id)
+                    offerUndo("« \(entry.track.title) » remplacé") { [weak self] in
+                        self?.undoReplacement(key, trashed: url, old: oldName, new: name, report: entry.report, in: folder)
+                    }
+                }
+                freeSpace[playlist.id] = Self.freeSpace(at: folder)
                 propagateDuplicates()
                 save()
                 return true
@@ -1199,7 +1539,7 @@ final class AppModel {
         case .done(let name): update(search.playlistID, entry.id) { $0.replaces = name }
         case .processing, .ready: return
         // Le fichier proposé jusqu'ici ne convenait pas.
-        case .review, .failed: reject(entry, in: search.playlistID)
+        case .review, .failed: reject(entry, in: search.playlistID, isRefusal: false)
         case .missing: break
         }
         downloads.add(entry, choosing: hit)
@@ -1221,11 +1561,15 @@ final class AppModel {
         mountRevision += 1
         let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeIsInternalKey, .volumeIsReadOnlyKey, .volumeIsLocalKey]
         let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: .skipHiddenVolumes) ?? []
-        volumes = mounted.compactMap { url in
+        var writable: [ExternalVolume] = [], readOnly: [ExternalVolume] = []
+        for url in mounted {
             guard url.path.hasPrefix("/Volumes/"), let values = try? url.resourceValues(forKeys: keys),
-                  values.volumeIsInternal != true, values.volumeIsReadOnly != true, values.volumeIsLocal == true else { return nil }
-            return ExternalVolume(url: url, name: values.volumeName ?? url.lastPathComponent)
+                  values.volumeIsInternal != true, values.volumeIsLocal == true else { continue }
+            let volume = ExternalVolume(url: url, name: values.volumeName ?? url.lastPathComponent)
+            if values.volumeIsReadOnly == true { readOnly.append(volume) } else { writable.append(volume) }
         }
+        volumes = writable
+        readOnlyVolumes = readOnly
     }
 
     private func watchInbox() {
@@ -1272,6 +1616,9 @@ final class AppModel {
         }
     }
 }
+
+/// Reçoit l'emplacement dans la corbeille, écrit une seule fois avant la fin du rangement.
+private final class TrashedFile: @unchecked Sendable { var url: URL? }
 
 extension TrackState {
     var path: String? {

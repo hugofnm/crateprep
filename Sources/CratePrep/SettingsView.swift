@@ -45,6 +45,7 @@ private struct FilesSettings: View {
                     }
                 }
                 Toggle("Mettre l'original à la corbeille une fois rangé", isOn: $model.settings.trashOriginals)
+                Toggle("Synchroniser les playlists à l'ouverture", isOn: $model.settings.syncsOnLaunch)
                 Toggle("Ranger une seule fois un morceau commun à plusieurs playlists", isOn: $model.settings.avoidsCopies)
             } header: {
                 Text("Récupération")
@@ -160,6 +161,9 @@ private struct QualitySettings: View {
                 }
                 Toggle("Éviter les faux « sans perte »", isOn: $model.settings.soulseek.rejectsFakes)
                     .help("Repère les MP3 réenregistrés en FLAC, AIFF ou WAV, et essaie un autre utilisateur")
+                Toggle("Bloquer l'utilisateur quand je refuse un faux « sans perte »", isOn: $model.settings.soulseek.blocksFakeSenders)
+                    .disabled(!model.settings.soulseek.rejectsFakes)
+                    .help("Répondre « Non » dans À vérifier bloque celui qui l'a envoyé")
             } header: {
                 Text("Recherche")
             } footer: {

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Compile CratePrep et crée build/CratePrep.app
-# Signature locale par défaut ; CODESIGN_IDENTITY permet d'utiliser un certificat.
+# Signe avec le premier certificat « Apple Development » trouvé : macOS garde alors les autorisations d'une version à l'autre.
+# CODESIGN_IDENTITY permet d'en choisir un autre, ou « - » pour une signature locale.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,5 +38,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-codesign --force --sign "${CODESIGN_IDENTITY:--}" "$APP"
+IDENTITY="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/"Apple Development/ { print $2; exit }')}"
+if ! codesign --force --sign "${IDENTITY:--}" "$APP"; then
+    echo "Certificat inutilisable, signature locale : macOS redemandera les autorisations."
+    codesign --force --sign - "$APP"
+fi
 echo "Prêt : $APP"

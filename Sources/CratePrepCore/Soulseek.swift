@@ -60,6 +60,8 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
     public var autoDownload = false
     /// Cherche à nouveau, une fois par jour, les morceaux introuvables.
     public var retriesDaily = true
+    /// Bloque celui qui a envoyé un faux « sans perte » que l'utilisateur refuse.
+    public var blocksFakeSenders = true
     /// Utilisateurs dont on ne veut plus rien.
     public var blockedUsers: [String] = []
     /// Recherches lancées en même temps.
@@ -103,6 +105,7 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
         try read(.rejectsFakes, &rejectsFakes)
         try read(.autoDownload, &autoDownload)
         try read(.retriesDaily, &retriesDaily)
+        try read(.blocksFakeSenders, &blocksFakeSenders)
         try read(.blockedUsers, &blockedUsers)
         try read(.maxSearches, &maxSearches)
         try read(.maxDownloads, &maxDownloads)

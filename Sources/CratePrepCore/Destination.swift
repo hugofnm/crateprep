@@ -27,6 +27,18 @@ public struct Destination: Codable, Hashable, Sendable {
         relativePath = String(folder.path.dropFirst(root.count)).trimmingCharacters(in: ["/"])
     }
 
+    /// Même volume, quel que soit le dossier.
+    public func isOnSameVolume(as other: Destination) -> Bool {
+        volumeUUID != nil ? volumeUUID == other.volumeUUID : volumePath == other.volumePath
+    }
+
+    /// Le même dossier sur un autre volume.
+    public func moved(to other: Destination) -> Destination {
+        var copy = other
+        copy.relativePath = relativePath
+        return copy
+    }
+
     /// Même dossier, même si la clé a été renommée ou montée ailleurs.
     public func isSamePlace(as other: Destination) -> Bool {
         guard relativePath == other.relativePath else { return false }

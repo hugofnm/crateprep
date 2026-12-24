@@ -1,7 +1,7 @@
 import Foundation
 
 public enum FilingError: LocalizedError {
-    case sourceMissing, notEnoughSpace, copyMismatch, artworkUnavailable, conversionFailed
+    case sourceMissing, notEnoughSpace, copyMismatch, artworkUnavailable, conversionFailed, trashEmptied, nameTaken
 
     public var errorDescription: String? {
         switch self {
@@ -9,6 +9,8 @@ public enum FilingError: LocalizedError {
         case .notEnoughSpace: "Plus assez de place dans le dossier de destination."
         case .artworkUnavailable: "Jaquette impossible à télécharger. Vérifie ta connexion, puis réessaie."
         case .conversionFailed: "La conversion du fichier a échoué."
+        case .trashEmptied: "L'ancien fichier n'est plus dans la corbeille."
+        case .nameTaken: "Un autre fichier a pris le nom de l'ancien."
         case .copyMismatch: "La copie ne correspond pas à l'original. Vérifie la clé."
         }
     }
@@ -29,7 +31,8 @@ public actor Filer {
     /// - `replacing` : fichier déjà rangé que celui-ci remplace ; il part à la corbeille. Ce peut être `source` lui-même, pour le refaire.
     /// - `note` : reçoit ce qui mérite d'être écrit dans le journal.
     public func file(_ source: URL, track: Track, into folder: URL, trashOriginal: Bool, permanently: Bool = false, rules: ConversionRules = ConversionRules(),
-                     replacing old: URL? = nil, note: @Sendable (String) -> Void = { _ in }) async throws -> String {
+                     replacing old: URL? = nil, note: @Sendable (String) -> Void = { _ in },
+                     trashed: @Sendable (URL) -> Void = { _ in }) async throws -> String {
         let manager = FileManager.default
         guard manager.fileExists(atPath: source.path) else { throw FilingError.sourceMissing }
         let rebuild = old?.standardizedFileURL == source.standardizedFileURL
@@ -72,7 +75,7 @@ public actor Filer {
         let existing = folder.appendingPathComponent(FileNaming.fileName(for: track, extension: format.fileExtension))
         if manager.contentsEqual(atPath: existing.path, andPath: check.path) {
             if let old, old.standardizedFileURL != existing.standardizedFileURL, manager.fileExists(atPath: old.path) {
-                try manager.trashItem(at: old, resultingItemURL: nil)
+                if let url = try Self.trash(old) { trashed(url) }
             }
             if trashOriginal, !rebuild { Self.discard(source, permanently) }
             return existing.lastPathComponent
@@ -82,7 +85,9 @@ public actor Filer {
         do {
             try Self.write(bytes, to: partial)
             guard try Self.readBack(partial) == Data(bytes) else { throw FilingError.copyMismatch }
-            if let old, manager.fileExists(atPath: old.path) { try manager.trashItem(at: old, resultingItemURL: nil) }
+            if let old, manager.fileExists(atPath: old.path) {
+                if let url = try Self.trash(old) { trashed(url) }
+            }
             let destination = Self.freeName(for: track, extension: format.fileExtension, in: folder)
             try manager.moveItem(at: partial, to: destination)
             Self.removeSidecars(of: [partial, destination])
@@ -95,6 +100,26 @@ public actor Filer {
             Self.removeSidecars(of: [partial])
             throw error
         }
+    }
+
+    /// Annule un remplacement : l'ancien fichier sort de la corbeille, le nouveau y va.
+    public func restore(_ trashed: URL, as oldName: String, replacing newName: String, in folder: URL) throws {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: trashed.path) else { throw FilingError.trashEmptied }
+        let old = folder.appendingPathComponent(oldName), new = folder.appendingPathComponent(newName)
+        guard oldName == newName || !manager.fileExists(atPath: old.path) else { throw FilingError.nameTaken }
+        let moved = manager.fileExists(atPath: new.path) ? try Self.trash(new) : nil
+        do { try manager.moveItem(at: trashed, to: old) } catch {
+            if let moved { try? manager.moveItem(at: moved, to: new) }
+            throw error
+        }
+        Self.removeSidecars(of: [old, new])
+    }
+
+    private static func trash(_ url: URL) throws -> URL? {
+        var result: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+        return result as URL?
     }
 
     /// Si la corbeille refuse, l'original reste en place : rien n'est perdu.

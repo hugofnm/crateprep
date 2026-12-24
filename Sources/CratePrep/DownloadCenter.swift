@@ -39,6 +39,8 @@ struct DownloadItem: Identifiable {
 
     /// La playlist préfère les versions longues.
     var wantsExtended = false
+    /// Qui a envoyé le fichier obtenu.
+    var sender: String?
     /// Le fichier obtenu est une version longue.
     var gotExtended = false
 
@@ -57,6 +59,7 @@ struct DownloadItem: Identifiable {
     struct Fallback {
         var file: URL
         var isExtended: Bool
+        var username: String?
         var doubt: String
     }
 
@@ -448,7 +451,7 @@ final class DownloadCenter {
             if current.isChosen { return deliver(current, aside, doubt: reason, extended: current.isExtendedSource) }
             // Le premier trouvé suffit comme solution de secours.
             if current.fallback == nil {
-                update(item.id) { $0.fallback = .init(file: aside, isExtended: current.isExtendedSource, doubt: reason) }
+                update(item.id) { $0.fallback = .init(file: aside, isExtended: current.isExtendedSource, username: current.current?.username, doubt: reason) }
             } else {
                 try? manager.removeItem(at: folder)
             }
@@ -456,9 +459,9 @@ final class DownloadCenter {
         }
     }
 
-    private func deliver(_ item: DownloadItem, _ file: URL, doubt: String?, extended: Bool) {
+    private func deliver(_ item: DownloadItem, _ file: URL, doubt: String?, extended: Bool, sender: String? = nil) {
         guard isCurrent(item) else { return }
-        update(item.id) { $0.phase = .done; $0.isRequesting = false; $0.fallback = nil; $0.gotExtended = extended }
+        update(item.id) { $0.phase = .done; $0.isRequesting = false; $0.fallback = nil; $0.gotExtended = extended; $0.sender = sender ?? $0.current?.username }
         saveQueue()
         if let doubt { log.warning("\(item.name) : \(doubt)") }
         onFinish(self[item.id] ?? item, file, doubt)
@@ -497,7 +500,7 @@ final class DownloadCenter {
     private func fail(_ item: DownloadItem, _ message: String) {
         if let fallback = self[item.id]?.fallback {
             log.info("\(item.name) : personne n'a mieux, le faux sans perte est proposé")
-            return deliver(item, fallback.file, doubt: fallback.doubt, extended: fallback.isExtended)
+            return deliver(item, fallback.file, doubt: fallback.doubt, extended: fallback.isExtended, sender: fallback.username)
         }
         log.error("\(item.name) : abandon. \(message)")
         update(item.id) { $0.phase = .failed(message); $0.isRequesting = false }

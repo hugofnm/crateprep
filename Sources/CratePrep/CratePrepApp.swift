@@ -12,6 +12,14 @@ struct CratePrepApp: App {
                 .frame(minWidth: 820, minHeight: 520)
         }
         .defaultSize(width: 1080, height: 720)
+        .commands {
+            // ⌘Z reste celui des champs de texte.
+            CommandGroup(after: .undoRedo) {
+                Button(model.undoActions.last.map { "Revenir sur : \($0.label)" } ?? "Revenir sur la dernière action") { model.undo() }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
+                    .disabled(model.undoActions.isEmpty)
+            }
+        }
 
         Settings {
             SettingsView()

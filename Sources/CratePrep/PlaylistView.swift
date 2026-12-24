@@ -148,12 +148,21 @@ struct PlaylistView: View {
                 Spacer()
                 if model.isScanning { ProgressView().controlSize(.small).help("Recherche des fichiers…") }
             }
-            if isOffline, let destination = playlist.destination {
+            if isOffline, !model.deniedIDs.contains(playlist.id), let destination = playlist.destination {
                 HStack {
                     Label("Hors ligne : « \(destination.volumeName) » n'est pas branchée. Tu peux chercher et télécharger, tout sera rangé à son retour.",
                           systemImage: "externaldrive.badge.xmark").font(.callout).foregroundStyle(.orange).lineLimit(3)
                     Button("Clé perdue ?") { confirmsLostKey = true }.controlSize(.small)
                 }
+            }
+            if model.deniedIDs.contains(playlist.id) {
+                notice("macOS empêche CratePrep de lire cette clé. Autorise l'accès dans Réglages Système › Confidentialité et sécurité › Fichiers et dossiers.")
+            } else if tally.missing + tally.active > 0, playlist.destination != nil, !isOffline {
+                let isShort = model.isShortOfSpace(playlist)
+                Label("\(model.spaceSummary(for: [playlist]))\(isShort ? ". La clé sera trop petite." : "")",
+                      systemImage: isShort ? "exclamationmark.triangle" : "internaldrive")
+                    .font(.caption).foregroundStyle(isShort ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).lineLimit(2)
+                    .help(isShort ? "Toutes les playlists de cette clé sont comptées" : "Estimation d'après la durée des morceaux")
             }
             if let sources = playlist.sources { SourcesBar(playlist: playlist, sources: sources) }
             ForEach(model.syncReports[playlist.id]?.failures ?? [], id: \.self) { notice("Synchronisation impossible. \($0)") }
@@ -424,6 +433,7 @@ private struct TrackRow: View {
                 Button(isPlaying ? "Arrêter" : "Écouter", systemImage: isPlaying ? "stop.fill" : "play.fill") { model.listen(to: entry, in: playlist.id) }
                     .labelStyle(.iconOnly).help("Écouter un extrait de 30 secondes")
                 Button("Non") { model.reject(entry, in: playlist.id) }
+                    .help(model.settings.soulseek.blocksFakeSenders ? entry.fake.map { "Bloque aussi \($0.username)" } ?? "" : "")
                 Button("C'est le bon") { model.accept(entry, in: playlist.id) }.buttonStyle(.borderedProminent)
             }
             .controlSize(.small)

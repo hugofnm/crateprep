@@ -8,6 +8,7 @@ struct KeyView: View {
     @Environment(AppModel.self) private var model
     @State private var showsAdd = false
     @State private var toRemove: Backup?
+    @State private var toRestore: Backup?
 
     private struct Problem: Identifiable {
         var entry: TrackEntry
@@ -23,12 +24,15 @@ struct KeyView: View {
             }
         }
         List {
+            if model.volumes.isEmpty { Section { Text("Aucune clé branchée").foregroundStyle(.secondary) } }
+            ForEach(model.volumes) { KeySection(volume: $0, isReadOnly: false) }
+            ForEach(model.readOnlyVolumes) { KeySection(volume: $0, isReadOnly: true) }
             Section {
                 if model.backups.backups.isEmpty {
                     Text("Aucune sauvegarde. Choisis un dossier du Mac, un partage réseau ou une deuxième clé.").foregroundStyle(.secondary)
                 }
                 ForEach(model.backups.backups) { backup in
-                    BackupRow(backup: backup) { toRemove = backup }
+                    BackupRow(backup: backup) { toRemove = backup } restore: { toRestore = backup }
                 }
             } header: {
                 HStack {
@@ -50,6 +54,7 @@ struct KeyView: View {
         .listStyle(.inset)
         .navigationTitle("Clé USB")
         .sheet(isPresented: $showsAdd) { BackupSheet() }
+        .sheet(item: $toRestore) { RestoreSheet(backup: $0) }
         .confirmationDialog("Arrêter cette sauvegarde ?", isPresented: Binding(get: { toRemove != nil }, set: { if !$0 { toRemove = nil } }), presenting: toRemove) { backup in
             Button("Arrêter la sauvegarde", role: .destructive) { model.backups.remove(backup.id) }
         } message: { _ in
@@ -68,7 +73,7 @@ struct KeyView: View {
                     ProgressView(value: Double(total - left), total: Double(max(total, 1)))
                 } else {
                     Text(checked == 0 ? "Aucun fichier contrôlé" : problems == 0 ? "Aucun problème trouvé" : "\(problems) fichier\(problems > 1 ? "s" : "") à revoir")
-                    Text("\(checked) contrôlés sur \(filed.count) : fichiers abîmés, jaquettes manquantes, faux sans perte").font(.caption).foregroundStyle(.secondary)
+                    Text("\(checked) contrôlés sur \(filed.count) : fichiers abîmés, jaquettes manquantes, faux sans perte, longs silences").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
@@ -99,7 +104,7 @@ private struct ProblemRow: View {
             }
             Spacer()
             Group {
-                if report.isDamaged || report.doubt != nil {
+                if report.isDamaged || report.doubt != nil || report.hasCover {
                     Button("Remplacer…") { model.manualSearch = ManualSearch(entry: entry, playlistID: playlist.id) }
                         .disabled(!model.settings.soulseek.enabled || entry.exclusion != nil)
                 } else {
@@ -121,6 +126,7 @@ private struct BackupRow: View {
     @Environment(AppModel.self) private var model
     var backup: Backup
     var remove: () -> Void
+    var restore: () -> Void
 
     var body: some View {
         let phase = model.backups.phases[backup.id]
@@ -147,6 +153,8 @@ private struct BackupRow: View {
                 Button("Arrêter") { model.backups.cancel(backup.id) }.controlSize(.small)
             } else {
                 Button("Sauvegarder") { model.backups.start(backup.id) }.controlSize(.small)
+                Button("Restaurer…", action: restore).controlSize(.small).disabled(backup.lastSuccess == nil)
+                    .help("Recrée la clé à partir de cette sauvegarde")
             }
             Button("Retirer", systemImage: "minus.circle", action: remove).labelStyle(.iconOnly).buttonStyle(.borderless)
         }
@@ -175,6 +183,142 @@ private struct BackupRow: View {
             return text
         case .running, nil: return last
         }
+    }
+}
+
+/// L'espace d'une clé, ce qu'il reste à régler avant de l'emporter, son éjection et son formatage.
+private struct KeySection: View {
+    /// Ce qui oblige à mesurer à nouveau.
+    private struct Snapshot: Hashable { var url: URL, filed: Int, mounts: Int, isBusy: Bool }
+
+    @Environment(AppModel.self) private var model
+    @State private var usage: KeyUsage?
+    @State private var disk: KeyDisk?
+    @State private var isMeasuring = false
+    @State private var needsMeasure = false
+    @State private var showsFormat = false
+    @State private var showsRename = false
+    var volume: ExternalVolume
+    var isReadOnly: Bool
+
+    var body: some View {
+        let playlists = model.playlists(on: volume)
+        let snapshot = Snapshot(url: volume.url, filed: playlists.reduce(0) { $0 + Tally($1).done }, mounts: model.mountRevision, isBusy: model.isBusy(volume))
+        // Une image disque en lecture seule, un installateur par exemple, n'a rien à faire ici.
+        if !isReadOnly || disk?.isErasable == true { section(playlists).task(id: snapshot) { await measure() } } else { Color.clear.frame(height: 0).task { await measure() } }
+    }
+
+    /// Une seule lecture à la fois : elle peut attendre longtemps que l'accès à la clé soit autorisé.
+    private func measure() async {
+        guard !isMeasuring else {
+            needsMeasure = true
+            return
+        }
+        isMeasuring = true
+        defer { isMeasuring = false }
+        repeat {
+            needsMeasure = false
+            let url = volume.url
+            disk = await withCheckedContinuation { done in
+                DispatchQueue.global(qos: .utility).async { done.resume(returning: KeyDisk(volume: url)) }
+            }
+            if !isReadOnly, let new = await model.usage(of: volume) { usage = new }
+        } while needsMeasure
+    }
+
+    private var facts: String {
+        if usage == nil, disk == nil { return "Lecture de la clé… macOS peut demander l'autorisation d'y accéder." }
+        var parts: [String] = []
+        if let usage { parts.append("\(StorageBar.size(usage.total - usage.free)) utilisés sur \(StorageBar.size(usage.total))") }
+        if let disk { parts.append(disk.fileSystem.replacingOccurrences(of: "MS-DOS ", with: "")) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func section(_ playlists: [Playlist]) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    Image(systemName: "externaldrive.fill").font(.title).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(volume.name).font(.headline)
+                        Text(facts).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                if let usage { StorageBar(usage: usage) }
+                if let disk, !disk.isCompatible {
+                    Label(isReadOnly ? "macOS ne peut pas écrire sur cette clé." : "Certaines platines ne liront pas cette clé : le FAT32 avec une table MBR passe partout.",
+                          systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+                }
+            }
+            .padding(.vertical, 6)
+            ForEach(playlists.isEmpty ? [] : KeyCheck(volume, model).lines) { line in
+                HStack(spacing: 10) {
+                    Image(systemName: line.level == .good ? "checkmark.circle.fill" : line.level == .info ? "info.circle" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(line.level == .good ? .green : line.level == .info ? .secondary : .orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(line.text)
+                        if let detail = line.detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle) }
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+            HStack {
+                if let step = model.formatting == volume.id ? "Formatage…" : model.preparation {
+                    ProgressView().controlSize(.small)
+                    Text(step).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Renommer…") { showsRename = true }
+                    .disabled(isReadOnly || disk == nil || model.isBusy(volume))
+                Button("Formater…") { showsFormat = true }
+                    .disabled(disk?.isErasable != true || model.isBusy(volume))
+                    .help("Efface la clé et la prépare en FAT32 pour tes playlists")
+                if !playlists.isEmpty {
+                    Button("Tout vérifier et sauvegarder") { Task { await model.prepare(volume) } }.disabled(model.preparation != nil || model.formatting != nil)
+                }
+                Button("Éjecter", systemImage: "eject") { Task { await model.eject(volume) } }
+                    .disabled(model.isBusy(volume))
+                    .help(model.isBusy(volume) ? "Un rangement, un contrôle ou une sauvegarde est en cours" : "Éjecte la clé")
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text(playlists.isEmpty ? "Clé branchée" : "Prête à jouer ?")
+        }
+        .sheet(isPresented: $showsRename) { if let disk { RenameSheet(volume: volume, disk: disk) } }
+        .sheet(isPresented: $showsFormat) { if let disk { FormatSheet(volume: volume, disk: disk) } }
+    }
+}
+
+/// Choix de la clé à recréer.
+private struct RestoreSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var target: ExternalVolume?
+    var backup: Backup
+
+    var body: some View {
+        let copy = backup.resolveTarget()
+        let volumes = model.volumes.filter { volume in copy.map { !Backup.overlap($0, volume.url) } ?? true }
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Restaurer « \(backup.source.volumeName) »").font(.title2.bold())
+            Picker("Copier sur la clé", selection: $target) {
+                Text(volumes.isEmpty ? "Aucune clé branchée" : "Choisir…").tag(ExternalVolume?.none)
+                ForEach(volumes) { Text($0.name).tag(Optional($0)) }
+            }
+            Text("Tout le contenu de la sauvegarde y est copié. Rien n'est effacé : un fichier différent portant le même nom va dans « \(FolderMirror.retiredFolder) ». Tes playlists et la sauvegarde utiliseront ensuite cette clé.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Annuler", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Restaurer") {
+                    if let target, let key = Destination(folder: target.url) { model.backups.restore(backup.id, to: key) }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction).disabled(target == nil)
+            }
+        }
+        .padding(24)
+        .frame(width: 480)
     }
 }
 
@@ -248,6 +392,10 @@ extension FileReport {
         var parts: [String] = []
         if let doubt { parts.append("Faux sans perte probable, \(doubt)") }
         if !hasCover { parts.append("Jaquette manquante") }
+        if hasLongSilence {
+            let ends = [("au début", leadingSilence ?? 0, 3.0), ("à la fin", trailingSilence ?? 0, 6.0)].filter { $0.1 >= $0.2 }
+            parts.append("Silence de " + ends.map { "\(Int($0.1.rounded())) s \($0.0)" }.joined(separator: " et "))
+        }
         return parts.joined(separator: " · ")
     }
 }

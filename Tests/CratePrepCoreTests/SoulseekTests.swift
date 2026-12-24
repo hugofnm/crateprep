@@ -154,4 +154,13 @@ import Testing
         entry.withdraw()
         #expect(entry.state == .missing && entry.isExtended == nil)
     }
+
+    @Test func estimatesSpace() {
+        // Mesuré sur un vrai fichier : 3 min 34 en AIFF 16 bits pèsent 37,9 Mo.
+        let track = Track(songID: "1", title: "Pompeii", artist: "Bastille", duration: 214)
+        let rules = ConversionRules(formats: [.aiff], lossless: .compatible)
+        #expect(abs(SpaceEstimate.bytes(for: [track], format: .aiff, rules: rules) - 37_900_000) < 500_000)
+        #expect(SpaceEstimate.bytes(for: [track], format: .mp3, rules: rules) < 10_000_000)
+        #expect(SpaceEstimate.bytes(for: [track], extended: true, format: .aiff, rules: rules) > 55_000_000)
+    }
 }

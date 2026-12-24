@@ -283,4 +283,65 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         }
         #expect(await FileInspector.inspect(root.appendingPathComponent("absent.mp3"), fileName: "x") == nil)
     }
+
+    @Test func undoesAReplacement() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        final class Box: @unchecked Sendable { var url: URL? }
+        let usb = root.appendingPathComponent("usb"), filer = Filer(findsCovers: false), box = Box()
+        let old = try await filer.file(makeAudio("flac", ["-c:a", "flac"], name: "a"), track: track, into: usb, trashOriginal: false)
+        let hash = try audioHash(usb.appendingPathComponent(old))
+        let second = root.appendingPathComponent("b.flac")
+        try run(ffmpeg!, ["-y", "-f", "lavfi", "-i", "sine=frequency=880:duration=3", second.path])
+        let new = try await filer.file(second, track: track, into: usb, trashOriginal: false, replacing: usb.appendingPathComponent(old)) { _ in } trashed: { box.url = $0 }
+        #expect(try audioHash(usb.appendingPathComponent(new)) != hash)
+        let trashed = try #require(box.url)
+        try await filer.restore(trashed, as: old, replacing: new, in: usb)
+        #expect(try audioHash(usb.appendingPathComponent(old)) == hash)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: usb.path) == [old])
+        // La corbeille ne contient plus l'ancien : une seconde annulation ne casse rien.
+        await #expect(throws: FilingError.self) { try await filer.restore(trashed, as: old, replacing: new, in: usb) }
+        #expect(try audioHash(usb.appendingPathComponent(old)) == hash)
+    }
+
+    @Test(arguments: [("flac", ["-c:a", "flac"]), ("mp3", ["-c:a", "libmp3lame"]), ("m4a", ["-c:a", "aac"])])
+    func measuresSilences(_ ext: String, _ codec: [String]) throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("silence.\(ext)")
+        // 4 s de blanc, 3 s de son, 7,5 s de blanc.
+        try run(ffmpeg!, ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-af", "adelay=4000:all=1,apad=pad_dur=7.5"] + codec + [url.path])
+        let found = try FileInspector.silences(url)
+        #expect(abs(found.leading - 4) < 0.3 && abs(found.trailing - 7.5) < 0.3)
+        let plain = try FileInspector.silences(makeAudio(ext, codec))
+        #expect(plain.leading < 0.3 && plain.trailing < 0.3)
+    }
+
+    @Test func namesAKeyForFAT32() {
+        #expect(KeyDisk.label("Clé de Hugo été 2026") == "CLE DE HUGO")
+        #expect(KeyDisk.label("été/été") == "ETE ETE")
+        #expect(KeyDisk.label("🎧🎧").isEmpty)
+        #expect(KeyDisk.label("--rf /") == "RF")
+    }
+
+    /// Lecture seule : ce test n'appelle jamais l'effacement.
+    @Test func systemDiskIsNotErasable() {
+        #expect(KeyDisk(volume: URL(fileURLWithPath: "/"))?.isErasable != true)
+    }
+
+    @Test func measuresWhatFillsAKey() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (path, size) in [("COM/a.mp3", 100_000), ("COM/SOUS/b.mp3", 200_000), ("Divers/c.flac", 300_000), ("PIONEER/export.pdb", 50_000), (".Trashes/501/d.mp3", 40_000)] {
+            let file = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(count: size).write(to: file)
+        }
+        let folder = { (path: String) in root.appendingPathComponent(path, isDirectory: true) }
+        let usage = try #require(KeyUsage(volume: root, folders: [("com", "COM", folder("COM")), ("sous", "SOUS", folder("COM/SOUS"))]))
+        func bytes(_ kind: KeyUsage.Part.Kind) -> Int64 { usage.parts.first { $0.kind == kind }?.bytes ?? 0 }
+        #expect((100_000..<120_000).contains(bytes(.playlist("com"))))
+        #expect((200_000..<220_000).contains(bytes(.playlist("sous"))))
+        #expect((300_000..<320_000).contains(bytes(.otherMusic)))
+        #expect((50_000..<70_000).contains(bytes(.rekordbox)))
+        #expect((40_000..<60_000).contains(bytes(.trash)))
+    }
 }

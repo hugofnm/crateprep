@@ -18,9 +18,11 @@ final class BackupCenter {
     private(set) var phases: [String: Phase] = [:]
 
     @ObservationIgnored var onChange: () -> Void = {}
+    /// Une clé a été recréée : ce qui visait l'ancienne doit viser la nouvelle.
+    @ObservationIgnored var onRestore: (_ old: Destination, _ new: Destination) -> Void = { _, _ in }
     @ObservationIgnored private let log: ActivityLog
     @ObservationIgnored private let folder: URL
-    @ObservationIgnored private var queue: [(id: String, isManual: Bool, allowsMassRemoval: Bool)] = []
+    @ObservationIgnored private var queue: [(id: String, isManual: Bool, allowsMassRemoval: Bool, restoresTo: Destination?)] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var current: (id: String, task: Task<MirrorResult, Error>)?
 
@@ -61,6 +63,18 @@ final class BackupCenter {
 
     func start(_ id: String, allowsMassRemoval: Bool = false) { enqueue(id, isManual: true, allowsMassRemoval) }
 
+    /// Recrée une clé à partir de sa sauvegarde.
+    func restore(_ id: String, to key: Destination) { enqueue(id, isManual: true, false, restoresTo: key) }
+
+    /// La même clé, sous un autre nom.
+    func rename(_ old: Destination, to new: Destination) {
+        for index in backups.indices {
+            if backups[index].source.isOnSameVolume(as: old) { backups[index].source = backups[index].source.moved(to: new) }
+            if backups[index].target.isOnSameVolume(as: old) { backups[index].target = backups[index].target.moved(to: new) }
+        }
+        onChange()
+    }
+
     /// À l'ouverture, au branchement d'une clé et après un rangement.
     func startAutomatic() {
         for backup in backups where backup.isAutomatic && backup.source.resolve() != nil { enqueue(backup.id, isManual: false, false) }
@@ -71,14 +85,18 @@ final class BackupCenter {
         if current?.id == id { current?.task.cancel() } else { phases[id] = nil }
     }
 
-    private func enqueue(_ id: String, isManual: Bool, _ allowsMassRemoval: Bool) {
+    private func enqueue(_ id: String, isManual: Bool, _ allowsMassRemoval: Bool, restoresTo key: Destination? = nil) {
         guard !isRunning(id) else { return }
-        queue.append((id, isManual, allowsMassRemoval))
+        queue.append((id, isManual, allowsMassRemoval, key))
         phases[id] = .waiting
         guard worker == nil else { return }
         worker = Task { [weak self] in
             while let self, !self.queue.isEmpty {
                 let next = self.queue.removeFirst()
+                if let key = next.restoresTo {
+                    await self.runRestore(next.id, to: key)
+                    continue
+                }
                 await self.run(next.id, isManual: next.isManual, allowsMassRemoval: next.allowsMassRemoval)
             }
             self?.worker = nil
@@ -103,20 +121,11 @@ final class BackupCenter {
             phases[id] = isManual || backup.remoteURL != nil ? .failed("« \(backup.target.volumeName) » n'est pas accessible.") : nil
             return
         }
-        phases[id] = .running(fraction: 0, name: "")
-        let manifest = manifest(id), clock = ProgressClock()
-        let task = Task.detached(priority: .utility) { [weak self] in
-            try FolderMirror.sync(from: source, to: target, manifest: manifest, allowsMassRemoval: allowsMassRemoval) { fraction, name in
-                guard clock.isDue() else { return }
-                Task { @MainActor in
-                    guard let self, self.current?.id == id, case .running = self.phases[id] else { return }
-                    self.phases[id] = .running(fraction: fraction, name: name)
-                }
-            }
+        guard !Backup.overlap(source, target) else {
+            phases[id] = .failed("La copie ne peut pas être sur la clé elle-même.")
+            return
         }
-        current = (id, task)
-        let result = await task.result
-        current = nil
+        let result = await mirror(id, from: source, to: target, manifest: manifest(id), allowsMassRemoval: allowsMassRemoval)
         let label = "\(backup.source.volumeName) → \(backup.target.displayPath)"
         guard backups.contains(where: { $0.id == id }) else { return }
         switch result {
@@ -134,6 +143,59 @@ final class BackupCenter {
         case .failure(let error):
             phases[id] = .failed(error.localizedDescription)
             log.error("Sauvegarde \(label) impossible. \(error.localizedDescription)")
+        }
+    }
+
+    private func mirror(_ id: String, from source: URL, to target: URL, manifest: URL, allowsMassRemoval: Bool) async -> Result<MirrorResult, Error> {
+        phases[id] = .running(fraction: 0, name: "")
+        let clock = ProgressClock()
+        let task = Task.detached(priority: .utility) { [weak self] in
+            try FolderMirror.sync(from: source, to: target, manifest: manifest, allowsMassRemoval: allowsMassRemoval) { fraction, name in
+                guard clock.isDue() else { return }
+                Task { @MainActor in
+                    guard let self, self.current?.id == id, case .running = self.phases[id] else { return }
+                    self.phases[id] = .running(fraction: fraction, name: name)
+                }
+            }
+        }
+        current = (id, task)
+        defer { current = nil }
+        return await task.result
+    }
+
+    private func runRestore(_ id: String, to key: Destination) async {
+        guard let backup = backups.first(where: { $0.id == id }) else { return }
+        var source = backup.resolveTarget()
+        if source == nil, let remote = backup.remoteURL {
+            phases[id] = .connecting
+            await Self.connect(remote, asks: true)
+            source = backup.resolveTarget()
+        }
+        guard let source, let target = key.resolve() else {
+            phases[id] = .failed("La sauvegarde ou la clé n'est pas accessible.")
+            return
+        }
+        guard !Backup.overlap(source, target) else {
+            phases[id] = .failed("La sauvegarde est sur cette clé.")
+            return
+        }
+        // Registre à usage unique : rien ne peut être retiré de la clé.
+        let register = folder.appendingPathComponent("restauration-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: register) }
+        let result = await mirror(id, from: source, to: target, manifest: register, allowsMassRemoval: false)
+        switch result {
+        case .success(let result):
+            phases[id] = nil
+            log.info("Clé « \(key.volumeName) » restaurée : \(result.copied) fichiers copiés (\(result.bytes.formatted(.byteCount(style: .file))))")
+            for index in backups.indices where backups[index].source.isOnSameVolume(as: backup.source) { backups[index].source = key }
+            onRestore(backup.source, key)
+            onChange()
+        case .failure(is CancellationError):
+            phases[id] = nil
+            log.info("Restauration interrompue")
+        case .failure(let error):
+            phases[id] = .failed("Restauration impossible. \(error.localizedDescription)")
+            log.error("Restauration impossible. \(error.localizedDescription)")
         }
     }
 

@@ -89,6 +89,16 @@ public enum TrackState: Codable, Hashable, Sendable {
     case failed(path: String, origin: FileOrigin, message: String)
 }
 
+public struct FakeSource: Codable, Hashable, Sendable {
+    public var path: String
+    public var username: String
+
+    public init(path: String, username: String) {
+        self.path = path
+        self.username = username
+    }
+}
+
 public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
     /// Identifiant stable d'une ligne : un même morceau peut figurer deux fois dans la playlist.
     public var id: String
@@ -109,6 +119,8 @@ public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
     public var isExtended: Bool?
     /// Dernier essai sans succès sur Soulseek.
     public var notFoundAt: Date?
+    /// Faux « sans perte » proposé, et qui l'a envoyé.
+    public var fake: FakeSource?
     /// Contrôle du fichier rangé.
     public var report: FileReport?
 
@@ -118,6 +130,7 @@ public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
         // Nos noms de fichiers gardent la mention.
         isExtended = replaces.map(Track.isExtended) == true ? true : nil
         replaces = nil
+        fake = nil
     }
 
     /// Le morceau tel qu'il faut l'écrire dans les tags et le nom du fichier.
@@ -216,6 +229,7 @@ public struct Playlist: Codable, Identifiable, Sendable {
             entries[index].isExtended = old[best].isExtended
             entries[index].notFoundAt = old[best].notFoundAt
             entries[index].report = old[best].report
+            entries[index].fake = old[best].fake
             if found.contains(where: { old[$0].allowsCopy == true }) { entries[index].allowsCopy = true }
             entries[index].rejected = found.reduce(into: []) { $0.formUnion(old[$1].rejected) }
             if entries[index].track.genre == nil, old[best].track.songID == entries[index].track.songID {
