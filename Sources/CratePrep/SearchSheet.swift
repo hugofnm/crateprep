@@ -34,6 +34,10 @@ struct SearchSheet: View {
                     Text([track.artist, track.duration.map(Self.time)].compactMap { $0 }.joined(separator: " · "))
                         .foregroundStyle(.secondary).lineLimit(1)
                 }
+                if search.entry.state.isFiled {
+                    Spacer()
+                    Label("Le fichier choisi remplacera celui de la clé", systemImage: "arrow.triangle.2.circlepath").font(.callout).foregroundStyle(.secondary)
+                }
             }
             HStack {
                 TextField("Recherche", text: $query, prompt: Text("Artiste et titre"))
@@ -61,6 +65,7 @@ struct SearchSheet: View {
                     dismiss()
                 }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!isConnected).help("Télécharger ce fichier")
+                .contextMenu { blockButton(hit) }
             }
             .width(24)
             TableColumn("Fichier", value: \.name) { hit in
@@ -96,6 +101,7 @@ struct SearchSheet: View {
                     Text(hit.source.freeSlots ? "Disponible · \(DownloadsView.speed(Double(hit.speed)))" : "\(hit.queue) en attente")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .contextMenu { blockButton(hit) }
             }
             .width(min: 90, ideal: 140)
         }
@@ -118,6 +124,13 @@ struct SearchSheet: View {
     }
 
     private var isConnected: Bool { model.slskdStatus == .running }
+
+    private func blockButton(_ hit: SoulseekHit) -> some View {
+        Button("Bloquer \(hit.source.username)") {
+            model.block(hit.source.username)
+            hits.removeAll { $0.source.username == hit.source.username }
+        }
+    }
 
     private func start() { run += 1 }
 

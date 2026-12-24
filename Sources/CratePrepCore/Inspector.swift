@@ -1,0 +1,104 @@
+import AVFoundation
+
+/// Ce qu'on sait d'un fichier rangé.
+public struct FileReport: Codable, Hashable, Sendable {
+    /// Un autre fichier rendrait le contrôle caduc.
+    public var fileName: String
+    public var isLossless: Bool
+    /// Signe d'un faux « sans perte ».
+    public var doubt: String?
+    public var hasCover: Bool
+    public var isDamaged: Bool
+    /// L'utilisateur s'en contente.
+    public var isAccepted = false
+
+    public var hasProblem: Bool { !isAccepted && (isDamaged || doubt != nil || !hasCover) }
+}
+
+public enum FileInspector {
+    /// `nil` si le fichier a disparu, par exemple avec la clé.
+    public static func inspect(_ url: URL, fileName: String) async -> FileReport? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        let hasCover = await hasCover(url, handle)
+        try? handle.close()
+        var report = FileReport(fileName: fileName, isLossless: false, doubt: nil, hasCover: hasCover, isDamaged: false)
+        do {
+            // Un WAV coupé se lit sans erreur : seule la taille annoncée le trahit.
+            if isTruncatedWAV(url) { throw TagError.incomplete }
+            report.isLossless = try decode(url)
+            if report.isLossless { report.doubt = SpectrumCheck.fakeLossless(url) }
+        } catch {
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            report.isDamaged = true
+        }
+        return report
+    }
+
+    /// Lit le fichier et dit s'il est sans perte. Un format compressé est décodé en entier ; ailleurs, la fin suffit.
+    private static func decode(_ url: URL) throws -> Bool {
+        try AudioScanner.verifyPlayable(url)
+        let file = try AVAudioFile(forReading: url), id = file.fileFormat.streamDescription.pointee.mFormatID
+        if id == kAudioFormatLinearPCM { return true }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 262_144) else { throw TagError.incomplete }
+        while file.framePosition < file.length {
+            try file.read(into: buffer)
+            guard buffer.frameLength > 0 else { throw TagError.incomplete }
+        }
+        return id == kAudioFormatFLAC || id == kAudioFormatAppleLossless
+    }
+
+    private static func isTruncatedWAV(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url), let end = try? handle.seekToEnd() else { return false }
+        defer { try? handle.close() }
+        var offset = 0
+        func header(_ count: Int) -> [UInt8] {
+            guard (try? handle.seek(toOffset: UInt64(offset))) != nil else { return [] }
+            return (try? handle.read(upToCount: count)).flatMap { $0 }.map(Array.init) ?? []
+        }
+        let start = header(12)
+        guard start.count == 12, start.code(0) == "RIFF" else { return false }
+        offset = 12
+        while true {
+            let chunk = header(8)
+            guard chunk.count == 8 else { return false }
+            let size = chunk.le32(4)
+            if chunk.code(0) == "data" { return size != 0xFFFF_FFFF && offset + 8 + size > Int(end) }
+            offset += 8 + size + size % 2
+        }
+    }
+
+    private static func hasCover(_ url: URL, _ handle: FileHandle) async -> Bool {
+        func read(_ offset: Int, _ count: Int) -> [UInt8] {
+            guard (try? handle.seek(toOffset: UInt64(offset))) != nil else { return [] }
+            return (try? handle.read(upToCount: count)).flatMap { $0 }.map(Array.init) ?? []
+        }
+        func containsPicture(_ tag: [UInt8]) -> Bool { Data(tag).range(of: Data("APIC".utf8)) != nil }
+        let start = read(0, 12)
+        guard start.count == 12 else { return false }
+        switch AudioFormat.detect(start + read(12, 4096)) {
+        case .aiff, .wav:
+            let isLittle = start[0] == 0x52
+            var offset = 12
+            while true {
+                let header = read(offset, 8)
+                guard header.count == 8 else { return false }
+                let size = isLittle ? header.le32(4) : header.be32(4)
+                if header.code(0).uppercased() == "ID3 " { return containsPicture(read(offset + 8, size)) }
+                offset += 8 + size + size % 2
+            }
+        case .flac:
+            var offset = ID3.leadingTagLength(start) + 4
+            while true {
+                let header = read(offset, 4)
+                guard header.count == 4 else { return false }
+                if header[0] & 0x7F == 6 { return true }
+                if header[0] & 0x80 != 0 { return false }
+                offset += 4 + header.be24(1)
+            }
+        case .mp3: return containsPicture(read(0, ID3.leadingTagLength(start)))
+        case .m4a, nil:
+            let items = (try? await AVURLAsset(url: url).load(.commonMetadata)) ?? []
+            return items.contains { $0.commonKey == .commonKeyArtwork }
+        }
+    }
+}

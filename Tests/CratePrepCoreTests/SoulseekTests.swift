@@ -119,4 +119,39 @@ import Testing
         #expect(names("Firework", "Katy Perry", ["FBass.flac", "Katy Perry - Firework (Radio Edit).flac"]) == ["Katy Perry - Firework (Radio Edit).flac"])
         #expect(names("Club Can't Handle Me", "Flo Rida", ["01 - Club Can't Handle Me.flac"]).count == 1)
     }
+
+    @Test func prefersExtendedAndSkipsBlockedUsers() {
+        let files = ["DJ Snake - Middle (Extended Mix).flac", "DJ Snake - Middle.flac", "DJ Snake - Middle (Kygo Extended Remix).flac"]
+        let peers = files.enumerated().map { SlskdPeerResponse(username: "u\($0)", files: [SlskdFile(filename: "m\\\($1)", size: 1)]) }
+        let track = Track(songID: "1", title: "Middle", artist: "DJ Snake")
+        func names(_ settings: SoulseekSettings, _ extended: Bool) -> [String] {
+            SlskdPicker.ranked(from: peers, track: track, preferences: settings, extended: extended).map(\.file.displayName)
+        }
+        var settings = SoulseekSettings()
+        #expect(names(settings, true) == [files[0]])
+        #expect(names(settings, false) == [files[1]])
+        settings.blockedUsers = ["u0"]
+        #expect(names(settings, true).isEmpty)
+        #expect(SlskdPicker.hits(from: peers, track: track, preferences: settings).count == 2)
+        #expect(SoulseekQuery.extended(for: track) == "DJ Snake Middle extended")
+        #expect(SoulseekQuery.extended(for: track.extended) == nil)
+    }
+
+    @Test(arguments: [("Middle", "Middle (Extended Mix)"), ("Mr. Saxobeat (Radio Edit)", "Mr. Saxobeat (Extended Mix)"), ("Titre - Radio Edit", "Titre (Extended Mix)"),
+                      ("Heads Will Roll (A-Trak Remix)", "Heads Will Roll (A-Trak Remix) (Extended Mix)"), ("Hey (Extended)", "Hey (Extended)")])
+    func namesExtendedVersions(_ title: String, _ expected: String) {
+        #expect(Track(songID: "1", title: title, artist: "A").extended.title == expected)
+    }
+
+    @Test func abandonedReplacementRestoresTheFiledTrack() {
+        var entry = TrackEntry(id: "1", track: Track(songID: "1", title: "Middle", artist: "DJ Snake"))
+        entry.state = .ready(path: "/x.flac", origin: .inbox)
+        entry.replaces = "DJ Snake - Middle (Extended Mix).aiff"
+        entry.withdraw()
+        #expect(entry.state == .done(fileName: "DJ Snake - Middle (Extended Mix).aiff"))
+        #expect(entry.replaces == nil && entry.isExtended == true && entry.isLossless)
+        entry.state = .review(path: "/x.flac", origin: .inbox, reason: "")
+        entry.withdraw()
+        #expect(entry.state == .missing && entry.isExtended == nil)
+    }
 }

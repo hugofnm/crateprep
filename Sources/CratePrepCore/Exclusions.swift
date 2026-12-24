@@ -56,7 +56,7 @@ public struct ExclusionFinder {
         // Le morceau revient à la playlist la plus avancée, puis à la première qui a un dossier.
         let order = playlists.indices.flatMap { p in playlists[p].entries.indices.map { (p, $0) } }
             .filter { result[$0.0][$0.1] == nil }
-            .map { p, e in (rank: playlists[p].entries[e].state.progress >= 3 ? 0 : playlists[p].destination != nil ? 1 : 2, p: p, e: e) }
+            .map { p, e in (rank: playlists[p].entries[e].state.progress >= 3 || playlists[p].entries[e].replaces != nil ? 0 : playlists[p].destination != nil ? 1 : 2, p: p, e: e) }
             .sorted { ($0.rank, $0.p, $0.e) < ($1.rank, $1.p, $1.e) }
         var owners: [Int: [Int]] = [:], ownersByID: [String: [Int]] = [:]
         for (_, p, e) in order {
@@ -67,7 +67,7 @@ public struct ExclusionFinder {
                 if let a = playlists[p].destination, let b = playlists[other].destination, a.isSamePlace(as: b) { return false }
                 return true
             }
-            if entry.allowsCopy != true, entry.state.progress < 4 {
+            if entry.allowsCopy != true, entry.state.progress < 4, entry.replaces == nil {
                 let candidates = twins[tracks[p][e]].flatMap { owners[$0] ?? [] } + entry.songIDs.flatMap { ownersByID[$0] ?? [] }
                 if let owner = candidates.filter(isRival).min() {
                     result[p][e] = .elsewhere(playlist: playlists[owner].name)

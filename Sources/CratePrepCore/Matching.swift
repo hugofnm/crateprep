@@ -240,7 +240,7 @@ public struct TrackMatcher: Sendable {
 
     /// Lit un nom de fichier de façon plus souple que `match` : les mots du titre suffisent, dans n'importe quel ordre.
     /// Une autre version, elle, est toujours signalée.
-    func problems(for track: Track, names: [String]) -> [NameProblem?] {
+    func problems(for track: Track, names: [String], extended: Bool = false) -> [NameProblem?] {
         let title = ParsedTitle(track.title), words = Set(TitleWords.words("\(track.title) \(track.artist)"))
         // « Ni**as » s'écrit de bien des façons.
         let clear = track.title.split(separator: " ").filter { !$0.contains("*") }.joined(separator: " ")
@@ -250,7 +250,10 @@ public struct TrackMatcher: Sendable {
             let stem = (name as NSString).deletingPathExtension.replacingOccurrences(of: "_", with: " ")
             let found = Set(TitleWords.words(stem)), glued = found.joined(separator: " ")
             let versions = TitleWords.versions.intersection(found).union(ParsedTitle(stem).versions)
-            if !versions.isSubset(of: words) || !title.versions.isSubset(of: found) { return .version }
+            if extended {
+                guard found.contains("extended"), versions.subtracting(["extended", "club"]).isSubset(of: words) else { return .version }
+                if !title.versions.isSubset(of: found) { return .version }
+            } else if !versions.isSubset(of: words) || !title.versions.isSubset(of: found) { return .version }
             let present = wanted.filter { found.contains($0) || ($0.count > 3 && glued.contains($0)) }.count
             if Double(present) >= Double(wanted.count) * 0.75 { return nil }
             // Titre collé ou mal orthographié.

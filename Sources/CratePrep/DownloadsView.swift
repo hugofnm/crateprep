@@ -45,7 +45,7 @@ struct DownloadsView: View {
             Button("Effacer les terminés", systemImage: "checkmark.circle") { model.downloads.clearFinished() }
                 .help("Retire de la liste les téléchargements terminés ou en échec")
                 .disabled(!model.downloads.items.contains(where: \.isFinished))
-            Button("Tout annuler", systemImage: "xmark.circle") { model.downloads.cancelAll() }
+            Button("Tout annuler", systemImage: "xmark.circle") { model.cancelAllDownloads() }
                 .help("Annule tout ce qui est en cours ou en attente")
                 .disabled(model.downloads.activeCount == 0)
         }
@@ -116,11 +116,16 @@ private struct DownloadRow: View {
                 Button("Réessayer", systemImage: "arrow.clockwise") { model.downloads.retry(item.id) }
                     .labelStyle(.iconOnly).buttonStyle(.borderless).help("Réessayer")
             }
-            Button(item.isFinished ? "Retirer" : "Annuler", systemImage: "xmark.circle") { model.downloads.cancel(item.id) }
+            Button(item.isFinished ? "Retirer" : "Annuler", systemImage: "xmark.circle") { model.cancelDownload(item.id) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
                 .help(item.isFinished ? "Retirer de la liste" : "Annuler")
         }
         .padding(.vertical, 4)
+        .contextMenu {
+            if let username = item.current?.username {
+                Button("Bloquer \(username)") { model.block(username) }.disabled(model.settings.soulseek.blockedUsers.contains(username))
+            }
+        }
     }
 
     private var detail: String {
@@ -138,7 +143,7 @@ private struct DownloadRow: View {
         }
         if !item.isFinished, let source = item.current {
             let conversion = source.conversion.map { " à convertir en \($0.label)" } ?? ""
-            parts.append("\(source.file.fileExtension.uppercased())\(conversion) chez \(source.username)")
+            parts.append("\(item.isExtendedSource ? "Version longue, " : "")\(source.file.fileExtension.uppercased())\(conversion) chez \(source.username)")
             if item.source > 0 { parts.append("source \(item.source + 1) sur \(item.sources.count)") }
         }
         return parts.joined(separator: " · ")

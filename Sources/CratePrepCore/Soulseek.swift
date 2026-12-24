@@ -58,6 +58,10 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
     /// Un MP3 regonflé en FLAC ou AIFF est écarté si un autre utilisateur a mieux.
     public var rejectsFakes = true
     public var autoDownload = false
+    /// Cherche à nouveau, une fois par jour, les morceaux introuvables.
+    public var retriesDaily = true
+    /// Utilisateurs dont on ne veut plus rien.
+    public var blockedUsers: [String] = []
     /// Recherches lancées en même temps.
     public var maxSearches = 3
     /// Téléchargements demandés en même temps, file d'attente des autres utilisateurs comprise.
@@ -98,6 +102,8 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
         try read(.conversionBitrate, &conversionBitrate)
         try read(.rejectsFakes, &rejectsFakes)
         try read(.autoDownload, &autoDownload)
+        try read(.retriesDaily, &retriesDaily)
+        try read(.blockedUsers, &blockedUsers)
         try read(.maxSearches, &maxSearches)
         try read(.maxDownloads, &maxDownloads)
         try read(.cooldown, &cooldown)
@@ -140,6 +146,11 @@ public enum SoulseekQuery {
                                                        options: [.regularExpression, .caseInsensitive])
         let short = clean("\(artist) \(title)")
         return short.isEmpty || short == full ? [full] : [full, short]
+    }
+
+    /// Recherche de la version longue, `nil` si le titre en désigne déjà une.
+    public static func extended(for track: Track) -> String? {
+        Track.isExtended(track.title) ? nil : variants(for: track).last.map { "\($0) extended" }
     }
 
     /// Sur Soulseek, un mot précédé d'un tiret est exclu de la recherche.
@@ -377,7 +388,7 @@ public enum SlskdPicker {
 
     /// Tous les fichiers audio trouvés, les plus sûrs d'abord, avec ce qui cloche pour chacun : rien n'est écarté.
     public static func hits(from responses: [SlskdPeerResponse], track: Track, preferences: SoulseekSettings) -> [SoulseekHit] {
-        let found = responses.flatMap { peer in
+        let found = responses.filter { !preferences.blockedUsers.contains($0.username) }.flatMap { peer in
             (peer.files ?? []).filter { AudioFormat.knownExtensions.contains($0.fileExtension) }.map { (peer, $0) }
         }
         let verdicts = TrackMatcher().verdicts(for: track, found.map { _, file in
@@ -425,13 +436,14 @@ public enum SlskdPicker {
     public static func ranked(
         from responses: [SlskdPeerResponse],
         track: Track,
-        preferences: SoulseekSettings
+        preferences: SoulseekSettings,
+        extended: Bool = false
     ) -> [Scored] {
         var candidates: [Scored] = []
         let names = Array(Set(responses.flatMap { ($0.files ?? []).map(\.displayName) }))
-        let wrong = Set(zip(names, TrackMatcher().problems(for: track, names: names)).filter { $0.1 != nil }.map(\.0))
+        let wrong = Set(zip(names, TrackMatcher().problems(for: track, names: names, extended: extended)).filter { $0.1 != nil }.map(\.0))
 
-        for peer in responses {
+        for peer in responses where !preferences.blockedUsers.contains(peer.username) {
             let freeSlots = peer.hasFreeUploadSlot == true
             for file in peer.files ?? [] {
                 let ext = file.fileExtension
@@ -456,9 +468,14 @@ public enum SlskdPicker {
 
                 // Duration match
                 if let trackDuration = track.duration, let fileDuration = file.length, fileDuration > 0 {
-                    let gap = abs(Double(fileDuration) - trackDuration)
-                    if gap > 30 { continue } // too different, skip
-                    score += max(0, 3 - gap / 10)
+                    let gap = Double(fileDuration) - trackDuration
+                    if extended {
+                        // Une version longue dure plus longtemps ; au-delà, c'est un mix entier.
+                        if gap < -10 || gap > 420 { continue }
+                    } else {
+                        if abs(gap) > 30 { continue } // too different, skip
+                        score += max(0, 3 - abs(gap) / 10)
+                    }
                 }
 
                 // Free slots bonus

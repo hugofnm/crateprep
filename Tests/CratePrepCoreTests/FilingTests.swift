@@ -194,7 +194,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         let name = try await filer.file(flac, track: track, into: usb, trashOriginal: false, rules: ConversionRules(formats: [.aiff, .mp3]))
         #expect(name == "Beyoncé - Été _ Hiver.aiff")
         let again = try await filer.file(usb.appendingPathComponent(name), track: offline, into: usb, trashOriginal: false,
-                                         rules: ConversionRules(formats: [.aiff]), rebuild: true)
+                                         rules: ConversionRules(formats: [.aiff]), replacing: usb.appendingPathComponent(name))
         #expect(again == name)
         #expect(try FileManager.default.contentsOfDirectory(atPath: usb.path) == [name])
         // Un format voulu n'est jamais converti, ni un format avec perte vers un format sans perte.
@@ -250,5 +250,37 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
             // Un vrai MP3 n'a rien à cacher.
             #expect(SpectrumCheck.fakeLossless(mp3) == nil)
         }
+    }
+
+    @Test func replacesAFiledFileAndInspectsIt() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let usb = root.appendingPathComponent("usb"), filer = Filer(findsCovers: false)
+        let old = try await filer.file(makeAudio("mp3", ["-c:a", "libmp3lame"], name: "a"), track: track, into: usb, trashOriginal: false)
+        let new = try await filer.file(makeAudio("flac", ["-c:a", "flac"], name: "b"), track: track, into: usb, trashOriginal: false,
+                                       replacing: usb.appendingPathComponent(old))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: usb.path) == [new])
+        let report = try #require(await FileInspector.inspect(usb.appendingPathComponent(new), fileName: new))
+        #expect(report.isLossless && !report.hasCover && !report.isDamaged && report.hasProblem)
+    }
+
+    @Test(arguments: formats.indices) func inspectsEveryFormat(_ index: Int) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (ext, codec) = Self.formats[index]
+        let source = try makeAudio(ext, codec), cover = root.appendingPathComponent("cover.jpg")
+        try run(ffmpeg!, ["-y", "-f", "lavfi", "-i", "color=red:s=320x320", "-frames:v", "1", cover.path])
+        for hasCover in [false, true] {
+            let values = TagValues(track: track, jpegArtwork: hasCover ? [UInt8](try Data(contentsOf: cover)) : nil)
+            let bytes = try TagWriter.tagged([UInt8](try Data(contentsOf: source)), values: values).bytes
+            let output = root.appendingPathComponent("out.\(ext)")
+            try Data(bytes).write(to: output)
+            var report = await FileInspector.inspect(output, fileName: "x")
+            #expect(report?.isDamaged == false && report?.hasCover == hasCover)
+            #expect(report?.isLossless == !["libmp3lame", "aac"].contains(codec[1]))
+            // Coupé en route.
+            try Data(bytes.prefix(bytes.count * 6 / 10)).write(to: output)
+            report = await FileInspector.inspect(output, fileName: "x")
+            #expect(ext == "mp3" || report?.isDamaged == true)
+        }
+        #expect(await FileInspector.inspect(root.appendingPathComponent("absent.mp3"), fileName: "x") == nil)
     }
 }

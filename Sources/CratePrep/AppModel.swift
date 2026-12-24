@@ -27,6 +27,7 @@ private struct SavedState: Codable {
     var playlists: [Playlist] = []
     var settings = AppSettings()
     var blacklist: [Track]?
+    var backups: [Backup]?
 }
 
 /// Morceau pour lequel la fenêtre de recherche est ouverte.
@@ -34,6 +35,13 @@ struct ManualSearch: Identifiable {
     var entry: TrackEntry
     var playlistID: String
     var id: String { "\(playlistID)\n\(entry.id)" }
+}
+
+/// Un morceau dans une playlist.
+struct EntryKey: Hashable, Identifiable {
+    var playlist: String
+    var entry: String
+    var id: String { "\(playlist)\n\(entry)" }
 }
 
 struct ExternalVolume: Identifiable, Hashable {
@@ -76,6 +84,13 @@ final class AppModel {
 
     let log: ActivityLog
     let downloads: DownloadCenter
+    let backups: BackupCenter
+    let preview = PreviewPlayer()
+    /// Change à chaque volume branché ou débranché.
+    private(set) var mountRevision = 0
+    /// Morceaux rangés à contrôler, un par un.
+    private(set) var inspectionQueue: [EntryKey] = []
+    private(set) var inspectionTotal = 0
     private(set) var slskdStatus = SlskdStatus.stopped
     private(set) var slskdInstalling = false
 
@@ -96,8 +111,9 @@ final class AppModel {
     @ObservationIgnored private var slskdRestart: Task<Void, Never>?
     /// Fichiers téléchargés pour un morceau précis, en attente d'analyse (clé = entry ID).
     @ObservationIgnored private var delivered: [String: (path: String, date: Date)] = [:]
-    /// Fichiers déjà rangés à refaire.
-    @ObservationIgnored private var rebuilding: Set<String> = []
+    /// Un morceau vient d'être rangé : la sauvegarde suit quand tout est calme.
+    @ObservationIgnored private var hasFiled = false
+    @ObservationIgnored private var backupTask: Task<Void, Never>?
     @ObservationIgnored private var exclusionFinder = ExclusionFinder()
     @ObservationIgnored private var sweepScheduled = false
     /// Manquants déjà demandés automatiquement : un échec n'est pas relancé en boucle.
@@ -113,13 +129,20 @@ final class AppModel {
         slskdManager = SlskdManager(appSupport: folder)
         log = ActivityLog(folder: folder)
         downloads = DownloadCenter(connection: SlskdConnection(host: slskdManager.hostURL, apiKey: slskdManager.apiKey), log: log, folder: folder)
+        backups = BackupCenter(log: log, folder: folder)
         load()
+        backups.onChange = { [weak self] in self?.save() }
         downloads.settings = settings.soulseek
         downloads.onFinish = { [weak self] item, file, doubt in
             self?.receive(file.resolvingSymlinksInPath().path, for: item, doubt: doubt)
         }
-        let wanted = Set(playlists.flatMap(\.openEntries).filter { $0.state == .missing }.map(\.id))
+        downloads.onFailure = { [weak self] item in
+            if !item.isChosen { self?.markNotFound(item.id) }
+        }
+        let wanted = Set(playlists.flatMap(\.openEntries).filter { $0.state == .missing }.map(\.id)
+                         + playlists.flatMap(\.entries).filter { $0.replaces != nil && $0.state.isFiled }.map(\.id))
         downloads.restore { wanted.contains($0) }
+        for item in downloads.items where item.failure != nil && !item.isChosen { markNotFound(item.id, keepsDate: true) }
         selection = playlists.first?.id
         refreshVolumes()
         watchInbox()
@@ -143,10 +166,23 @@ final class AppModel {
                     self?.refreshVolumes()
                     self?.requeueFailures()
                     self?.requestScan(library: true)
+                    if name == NSWorkspace.didMountNotification { self?.backups.startAutomatic() }
                 }
             }
         }
+        // Une clé ne s'éjecte pas pendant qu'un extrait la lit.
+        center.addObserver(forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.preview.stop() }
+        }
         requestScan(library: true)
+        backups.startAutomatic()
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(600))
+                guard let self else { return }
+                self.retryNotFound()
+            }
+        }
     }
 
     // MARK: - Playlists
@@ -157,6 +193,10 @@ final class AppModel {
         defer { isImporting = false }
         do {
             let link = try await client.link(text)
+            if let known = playlist(link.id), isOffline(known) {
+                selection = known.id
+                return true
+            }
             if let master = playlists.first(where: { $0.sources?.contains { $0.id == link.id } == true }) {
                 selection = master.id
                 alert = "Cette playlist fait déjà partie de « \(master.name) »."
@@ -173,7 +213,7 @@ final class AppModel {
 
     /// Récupère les morceaux ajoutés depuis la dernière fois.
     func refresh(_ id: String) async {
-        guard let playlist = playlist(id), refreshing.insert(id).inserted else { return }
+        guard let playlist = playlist(id), !isOffline(playlist), refreshing.insert(id).inserted else { return }
         defer { refreshing.remove(id) }
         requeueFailures()
         if playlist.isMaster { return await syncMaster(playlist) }
@@ -204,6 +244,7 @@ final class AppModel {
     }
 
     func remove(_ id: String) {
+        guard isEditable(id) else { return }
         playlists.removeAll { $0.id == id }
         if selection == id { selection = playlists.first?.id }
         save()
@@ -218,6 +259,14 @@ final class AppModel {
 
     func playlist(_ id: String?) -> Playlist? { playlists.first { $0.id == id } }
 
+    /// La clé de cette playlist est débranchée : on peut encore chercher et télécharger, mais pas la modifier.
+    func isOffline(_ playlist: Playlist) -> Bool {
+        _ = mountRevision
+        return playlist.destination.map { $0.resolve() == nil } ?? false
+    }
+
+    private func isEditable(_ id: String) -> Bool { playlist(id).map { !isOffline($0) } ?? true }
+
     // MARK: - Master playlists
 
     /// Réunit des playlists déjà importées et d'autres données par leur lien. Rien n'est créé si un lien échoue.
@@ -230,7 +279,7 @@ final class AppModel {
     }
 
     func addSources(_ ids: Set<String>, links: [String], to masterID: String, creating new: Playlist? = nil) async -> Bool {
-        guard !isImporting else { return false }
+        guard !isImporting, isEditable(masterID) else { return false }
         isImporting = true
         defer { isImporting = false }
         var absorbed = ids
@@ -245,6 +294,10 @@ final class AppModel {
                 return false
             }
         }
+        if let offline = playlists.first(where: { absorbed.contains($0.id) && isOffline($0) }) {
+            alert = "La clé de « \(offline.name) » est débranchée. Branche-la avant de réunir cette playlist."
+            return false
+        }
         await rebuild(masterID, creating: new, absorbing: absorbed) { sources, _ in
             for source in fetched where !sources.contains(where: { $0.id == source.id }) { sources.append(source) }
         }
@@ -253,7 +306,7 @@ final class AppModel {
 
     /// La playlist redevient indépendante, avec l'avancement de ses morceaux.
     func detach(_ sourceID: String, from masterID: String) async {
-        guard let master = playlist(masterID), let source = master.sources?.first(where: { $0.id == sourceID }) else { return }
+        guard let master = playlist(masterID), !isOffline(master), let source = master.sources?.first(where: { $0.id == sourceID }) else { return }
         await rebuild(masterID) { sources, _ in sources.removeAll { $0.id == sourceID } }
         guard playlist(sourceID) == nil else { return }
         var single = source.playlist
@@ -264,6 +317,7 @@ final class AppModel {
 
     /// `keep` : le morceau à garder, ou `nil` si ce sont deux morceaux différents.
     func decide(_ doubt: DuplicateDoubt, keep: String?, in masterID: String) async {
+        guard isEditable(masterID) else { return }
         await rebuild(masterID) { _, decisions in
             Self.set(DuplicateDecision(doubt.first, doubt.second, keep: keep), in: &decisions)
         }
@@ -271,12 +325,14 @@ final class AppModel {
 
     /// Annule une fusion : ce morceau n'est pas le même que les autres du groupe.
     func separate(_ songID: String, from entry: TrackEntry, in masterID: String) async {
+        guard isEditable(masterID) else { return }
         await rebuild(masterID) { _, decisions in
             for other in entry.songIDs where other != songID { Self.set(DuplicateDecision(songID, other, keep: nil), in: &decisions) }
         }
     }
 
     func forgetDecisions(in masterID: String) async {
+        guard isEditable(masterID) else { return }
         await rebuild(masterID) { _, decisions in decisions = [] }
     }
 
@@ -344,6 +400,9 @@ final class AppModel {
         if let old, let new, old.isSamePlace(as: new) { return entries }
         let folder = old?.resolve()
         return entries.map { entry in
+            var entry = entry
+            // Un remplacement en cours visait l'ancien dossier.
+            if entry.replaces != nil { entry.withdraw() }
             guard case .done(let name) = entry.state else { return entry }
             var moved = entry
             moved.state = folder.map { .ready(path: $0.appendingPathComponent(name).path, origin: .library) } ?? .missing
@@ -353,8 +412,9 @@ final class AppModel {
 
     // MARK: - Destination
 
-    func setDestination(_ folder: URL, for id: String) {
-        guard let position = playlists.firstIndex(where: { $0.id == id }) else { return }
+    /// `keyIsLost` : la clé actuelle ne reviendra pas.
+    func setDestination(_ folder: URL, for id: String, keyIsLost: Bool = false) {
+        guard keyIsLost || isEditable(id), let position = playlists.firstIndex(where: { $0.id == id }) else { return }
         guard let destination = Destination(folder: folder) else {
             alert = "Ce dossier est inaccessible."
             return
@@ -376,10 +436,10 @@ final class AppModel {
         volume.url.appendingPathComponent(FileNaming.folderName(for: playlist.name, id: playlist.id), isDirectory: true)
     }
 
-    func chooseDestination(for playlist: Playlist) {
+    func chooseDestination(for playlist: Playlist, keyIsLost: Bool = false) {
         let panel = Self.folderPanel(message: "Où ranger les morceaux de « \(playlist.name) » ?")
         panel.directoryURL = playlist.destination?.resolve() ?? volumes.first?.url
-        if panel.runModal() == .OK, let url = panel.url { setDestination(url, for: playlist.id) }
+        if panel.runModal() == .OK, let url = panel.url { setDestination(url, for: playlist.id, keyIsLost: keyIsLost) }
     }
 
     static func folderPanel(message: String) -> NSOpenPanel {
@@ -442,7 +502,7 @@ final class AppModel {
                 switch playlists[p].entries[e].state {
                 case .missing, .processing, .done: break
                 // Le fichier trouvé redevient disponible pour une autre playlist.
-                case .review, .ready, .failed: playlists[p].entries[e].state = .missing
+                case .review, .ready, .failed: playlists[p].entries[e].withdraw()
                 }
                 let id = playlists[p].entries[e].id
                 // Un téléchargement déjà lancé peut encore servir à une autre playlist.
@@ -467,8 +527,9 @@ final class AppModel {
         guard let path = entry.state.path else { return }
         update(id, entry.id) {
             $0.rejected.insert(path)
-            $0.state = .missing
+            $0.withdraw()
         }
+        preview.stop()
         save()
         requestScan(library: true)
     }
@@ -483,8 +544,10 @@ final class AppModel {
     /// Refait un fichier rangé : format, tags et jaquette.
     func rebuild(_ entry: TrackEntry, in id: String) {
         guard case .done(let name) = entry.state, let folder = playlist(id)?.destination?.resolve() else { return }
-        rebuilding.insert(entry.id)
-        update(id, entry.id) { $0.state = .ready(path: folder.appendingPathComponent(name).path, origin: .library) }
+        update(id, entry.id) {
+            $0.replaces = name
+            $0.state = .ready(path: folder.appendingPathComponent(name).path, origin: .library)
+        }
         save()
         startWorker()
     }
@@ -517,9 +580,66 @@ final class AppModel {
     }
 
     func reveal(_ entry: TrackEntry, in id: String) {
-        var url = entry.state.path.map { URL(fileURLWithPath: $0) }
-        if case .done(let name) = entry.state { url = playlist(id)?.destination?.resolve()?.appendingPathComponent(name) }
-        if let url { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        if let url = file(of: entry, in: id) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
+    /// Le fichier proposé ou rangé, s'il est accessible.
+    private func file(of entry: TrackEntry, in id: String) -> URL? {
+        if case .done(let name) = entry.state { return playlist(id)?.destination?.resolve()?.appendingPathComponent(name) }
+        return entry.state.path.map { URL(fileURLWithPath: $0) }
+    }
+
+    func listen(to entry: TrackEntry, in id: String) {
+        guard let url = file(of: entry, in: id), preview.toggle(EntryKey(playlist: id, entry: entry.id).id, url) else {
+            alert = "Ce fichier ne peut pas être lu."
+            return
+        }
+    }
+
+    // MARK: - Contrôle des fichiers rangés
+
+    /// Contrôle tous les fichiers rangés dont la clé est branchée.
+    func inspectAll() {
+        inspect(playlists.filter { !isOffline($0) }.flatMap { playlist in
+            playlist.entries.filter(\.state.isFiled).map { EntryKey(playlist: playlist.id, entry: $0.id) }
+        })
+    }
+
+    func stopInspection() {
+        inspectionQueue = []
+        inspectionTotal = 0
+    }
+
+    private func inspect(_ keys: [EntryKey]) {
+        let new = keys.filter { !inspectionQueue.contains($0) }
+        if inspectionQueue.isEmpty { inspectionTotal = 0 }
+        inspectionQueue += new
+        inspectionTotal += new.count
+        startWorker()
+    }
+
+    /// Contrôle le prochain fichier. Renvoie `false` quand il n'y en a plus.
+    private func inspectNext() async -> Bool {
+        guard let key = inspectionQueue.first else { return false }
+        if let entry = playlist(key.playlist)?.entries.first(where: { $0.id == key.entry }), case .done(let name) = entry.state,
+           let url = file(of: entry, in: key.playlist) {
+            var report = await Task.detached(priority: .utility) { await FileInspector.inspect(url, fileName: name) }.value
+            // Ce qui a été accepté le reste, tant que le problème est le même.
+            if let old = entry.currentReport, old.isAccepted, old.doubt == report?.doubt, old.hasCover == report?.hasCover,
+               old.isDamaged == report?.isDamaged { report?.isAccepted = true }
+            if let report { update(key.playlist, key.entry) { $0.report = report } }
+        }
+        if inspectionQueue.first == key { inspectionQueue.removeFirst() }
+        if inspectionQueue.isEmpty {
+            inspectionTotal = 0
+            save()
+        }
+        return true
+    }
+
+    func acceptReport(_ entry: TrackEntry, in id: String) {
+        update(id, entry.id) { $0.report?.isAccepted = true }
+        save()
     }
 
     // MARK: - Analyse et rangement
@@ -549,11 +669,25 @@ final class AppModel {
                 isScanning = true
                 await scan(library: library)
                 isScanning = false
-            } else if await !fileNext() {
+            } else if await fileNext() {
+                continue
+            } else if await !inspectNext() {
                 break
             }
         }
         worker = nil
+        if hasFiled { scheduleBackup() }
+    }
+
+    /// Attend une accalmie : inutile de relancer la sauvegarde après chaque morceau.
+    private func scheduleBackup() {
+        backupTask?.cancel()
+        backupTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard let self, !Task.isCancelled else { return }
+            self.hasFiled = false
+            self.backups.startAutomatic()
+        }
     }
 
     private func scan(library: Bool) async {
@@ -591,9 +725,23 @@ final class AppModel {
     /// Un fichier choisi à la main est rangé sans autre question ; les autres passent par la reconnaissance.
     /// Un faux « sans perte » demande toujours l'avis de l'utilisateur.
     private func receive(_ path: String, for item: DownloadItem, doubt: String?) {
-        if item.isChosen || doubt != nil {
+        let isExtended = item.gotExtended ? true : nil
+        for playlist in playlists {
+            guard let entry = playlist.entries.first(where: { $0.id == item.id }), entry.replaces != nil, entry.state.isFiled else { continue }
+            update(playlist.id, entry.id) {
+                $0.isExtended = isExtended
+                $0.state = doubt.map { .review(path: path, origin: .inbox, reason: $0.prefix(1).uppercased() + $0.dropFirst()) }
+                    ?? .ready(path: path, origin: .inbox)
+            }
+            save()
+            startWorker()
+            return
+        }
+        // Une version longue ne ressemble pas au morceau de la playlist : son nom a déjà été vérifié.
+        if item.isChosen || item.gotExtended || doubt != nil {
             for playlist in playlists {
                 guard let entry = playlist.openEntries.first(where: { $0.id == item.id }) else { continue }
+                update(playlist.id, entry.id) { $0.isExtended = isExtended }
                 if let doubt {
                     update(playlist.id, entry.id) {
                         $0.state = .review(path: path, origin: .inbox, reason: doubt.prefix(1).uppercased() + doubt.dropFirst())
@@ -661,7 +809,7 @@ final class AppModel {
                 case .done(let name):
                     if let folder, !Self.exists(folder.appendingPathComponent(name).path) { playlists[p].entries[e].state = .missing }
                 case .ready(let path, _), .review(let path, _, _), .failed(let path, _, _):
-                    if !Self.exists(path), Self.volumeIsMounted(path) { playlists[p].entries[e].state = .missing }
+                    if !Self.exists(path), Self.volumeIsMounted(path) { playlists[p].entries[e].withdraw() }
                 case .missing, .processing:
                     break
                 }
@@ -710,7 +858,7 @@ final class AppModel {
         let available = Set(playlists.filter { $0.destination?.resolve() != nil }.map(\.id))
         for blocked in playlists where !available.contains(blocked.id) {
             for entry in blocked.entries {
-                guard case .ready(_, .inbox) = entry.state else { continue }
+                guard case .ready(_, .inbox) = entry.state, entry.replaces == nil else { continue }
                 for other in playlists where available.contains(other.id) {
                     guard let target = other.openEntries.first(where: { !$0.songIDs.isDisjoint(with: entry.songIDs) }) else { continue }
                     update(other.id, target.id) { $0.state = entry.state }
@@ -736,7 +884,8 @@ final class AppModel {
         for p in playlists.indices {
             let held = playlists[p].heldIDs
             let own = (playlists[p].destination?.resolve()?.path).map { $0 + "/" }
-            for e in playlists[p].entries.indices where playlists[p].entries[e].exclusion == nil && !held.contains(playlists[p].entries[e].id) {
+            for e in playlists[p].entries.indices where playlists[p].entries[e].exclusion == nil && playlists[p].entries[e].replaces == nil
+                && !held.contains(playlists[p].entries[e].id) {
                 switch playlists[p].entries[e].state {
                 case .missing, .review: break
                 default: continue
@@ -762,19 +911,36 @@ final class AppModel {
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
             }
             let claimed = Set(playlist.entries.compactMap { entry -> String? in
-                if case .done(let name) = entry.state { name } else { nil }
+                if case .done(let name) = entry.state { name } else { entry.replaces }
             })
             let root = folder.standardizedFileURL.path + "/"
             let present = await index.candidates(in: [folder], origin: .inbox).ready
                 .filter { !claimed.contains(String($0.path.dropFirst(root.count))) }
             // Un morceau écarté peut déjà être dans le dossier : autant le montrer.
             let held = playlist.heldIDs
-            let open = playlist.entries.filter { $0.state.isOpen && !held.contains($0.id) }.map { (key: $0.id, entry: $0) }
+            let open = playlist.entries.filter { $0.state.isOpen && $0.replaces == nil && !held.contains($0.id) }.map { (key: $0.id, entry: $0) }
             guard !present.isEmpty, !open.isEmpty else { continue }
             let matches = await Task.detached { TrackMatcher().match(open, with: present) }.value
             for match in matches where match.verdict == .certain && match.candidate.path.hasPrefix(root) {
                 update(playlist.id, match.entryKey) {
                     if $0.state.isOpen { $0.state = .done(fileName: String(match.candidate.path.dropFirst(root.count))) }
+                }
+            }
+            guard playlist.prefersExtended == true else { continue }
+            let found = Set(matches.filter { $0.verdict == .certain }.map(\.entryKey))
+            let long = open.filter { !found.contains($0.key) && !Track.isExtended($0.entry.track.title) }.map { item in
+                var entry = item.entry
+                entry.track = entry.track.extended
+                return (key: item.key, entry: entry)
+            }
+            let longFiles = present.filter { Track.isExtended(($0.path as NSString).lastPathComponent) }
+            guard !long.isEmpty, !longFiles.isEmpty else { continue }
+            let longMatches = await Task.detached { TrackMatcher().match(long, with: longFiles) }.value
+            for match in longMatches where match.verdict == .certain && match.candidate.path.hasPrefix(root) {
+                update(playlist.id, match.entryKey) {
+                    guard $0.state.isOpen else { return }
+                    $0.state = .done(fileName: String(match.candidate.path.dropFirst(root.count)))
+                    $0.isExtended = true
                 }
             }
         }
@@ -820,17 +986,18 @@ final class AppModel {
                 // Le cache ne garde jamais un morceau rangé.
                 let isDownload = isDownload(path)
                 let trashes = origin == .inbox && (settings.trashOriginals || isDownload)
-                let rebuilds = rebuilding.contains(entry.id)
+                let old = entry.replaces.map { folder.appendingPathComponent($0) }
+                let rebuilds = old?.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path
                 // Seuls les téléchargements suivent le format et la qualité choisis ; les fichiers personnels restent tels quels.
                 let rules = isDownload || rebuilds ? settings.soulseek.conversionRules : ConversionRules()
                 let label = "\(entry.track.artist) – \(entry.track.title)"
                 do {
-                    let name = try await filer.file(URL(fileURLWithPath: path), track: entry.track, into: folder,
+                    let name = try await filer.file(URL(fileURLWithPath: path), track: entry.filedTrack, into: folder,
                                                     trashOriginal: trashes, permanently: isDownload,
-                                                    rules: rules, rebuild: rebuilds) { [log] text in
+                                                    rules: rules, replacing: old) { [log] text in
                         Task { @MainActor in log.info("\(label) : \(text)") }
                     }
-                    rebuilding.remove(entry.id)
+                    hasFiled = true
                     log.info("Rangé : \(name)")
                     state = .done(fileName: name)
                 } catch {
@@ -844,10 +1011,17 @@ final class AppModel {
                     if changed, case .done(let name) = state {
                         // Le dossier a changé pendant la copie : le morceau suit.
                         $0.state = .ready(path: folder.appendingPathComponent(name).path, origin: .library)
+                        $0.replaces = nil
                     } else {
                         $0.state = state
                     }
+                    if case .done = $0.state {
+                        $0.replaces = nil
+                        $0.notFoundAt = nil
+                        $0.report = nil
+                    }
                 }
+                if case .done = state { inspect([EntryKey(playlist: playlist.id, entry: entry.id)]) }
                 propagateDuplicates()
                 save()
                 return true
@@ -917,6 +1091,7 @@ final class AppModel {
             log.info("Connecté à Soulseek")
             if shared.isEmpty { log.info("Aucun dossier partagé : certains utilisateurs refusent d'envoyer leurs fichiers") }
             if s.autoDownload { downloadMissing() }
+            retryNotFound()
         } catch {
             log.error(Self.describe(error))
             slskdStatus = .error(Self.describe(error))
@@ -949,9 +1124,63 @@ final class AppModel {
     }
 
     func downloadTrack(_ entry: TrackEntry, in playlistID: String) {
-        guard settings.soulseek.enabled, slskdStatus == .running,
-              entry.exclusion == nil, playlist(playlistID)?.heldIDs.contains(entry.id) == false else { return }
-        downloads.add(entry)
+        guard settings.soulseek.enabled, slskdStatus == .running, let playlist = playlist(playlistID),
+              entry.exclusion == nil, !playlist.heldIDs.contains(entry.id) else { return }
+        downloads.add(entry, extended: playlist.prefersExtended == true)
+    }
+
+    /// Annule un téléchargement, et renonce à le relancer chaque jour.
+    func cancelDownload(_ id: String) {
+        downloads.cancel(id)
+        for p in playlists.indices {
+            for e in playlists[p].entries.indices where playlists[p].entries[e].id == id {
+                playlists[p].entries[e].notFoundAt = nil
+                if playlists[p].entries[e].state.isFiled { playlists[p].entries[e].replaces = nil }
+            }
+        }
+        save()
+    }
+
+    func cancelAllDownloads() { for item in downloads.items where !item.isFinished { cancelDownload(item.id) } }
+
+    private func markNotFound(_ id: String, keepsDate: Bool = false) {
+        for p in playlists.indices {
+            for e in playlists[p].entries.indices where playlists[p].entries[e].id == id && playlists[p].entries[e].state == .missing {
+                if !keepsDate || playlists[p].entries[e].notFoundAt == nil { playlists[p].entries[e].notFoundAt = Date() }
+            }
+        }
+        save()
+    }
+
+    /// Cherche à nouveau les introuvables d'hier : ce ne sont pas toujours les mêmes utilisateurs qui sont connectés.
+    private func retryNotFound() {
+        guard settings.soulseek.retriesDaily, slskdStatus == .running else { return }
+        var count = 0
+        for playlist in playlists {
+            for entry in playlist.openEntries where entry.state == .missing {
+                guard let date = entry.notFoundAt, Date().timeIntervalSince(date) > 86_400, downloads[entry.id]?.isFinished != false else { continue }
+                // Un nouvel essai par jour, même si l'app est quittée avant la fin.
+                update(playlist.id, entry.id) { $0.notFoundAt = Date() }
+                downloadTrack(entry, in: playlist.id)
+                count += 1
+            }
+        }
+        guard count > 0 else { return }
+        log.info("Nouvel essai quotidien : \(count) introuvables")
+        save()
+    }
+
+    func setPrefersExtended(_ isOn: Bool, for id: String) {
+        guard let position = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[position].prefersExtended = isOn ? true : nil
+        save()
+    }
+
+    func block(_ username: String) {
+        guard !settings.soulseek.blockedUsers.contains(username) else { return }
+        settings.soulseek.blockedUsers.append(username)
+        log.info("Utilisateur bloqué : \(username)")
+        downloads.drop(username)
     }
 
     /// La recherche manuelle à ouvrir pour un téléchargement, si son morceau manque toujours.
@@ -967,7 +1196,8 @@ final class AppModel {
         guard slskdStatus == .running,
               let entry = playlist(search.playlistID)?.entries.first(where: { $0.id == search.entry.id }), entry.exclusion == nil else { return }
         switch entry.state {
-        case .done, .processing, .ready: return
+        case .done(let name): update(search.playlistID, entry.id) { $0.replaces = name }
+        case .processing, .ready: return
         // Le fichier proposé jusqu'ici ne convenait pas.
         case .review, .failed: reject(entry, in: search.playlistID)
         case .missing: break
@@ -988,6 +1218,7 @@ final class AppModel {
     // MARK: - Volumes et surveillance
 
     private func refreshVolumes() {
+        mountRevision += 1
         let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeIsInternalKey, .volumeIsReadOnlyKey, .volumeIsLocalKey]
         let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: .skipHiddenVolumes) ?? []
         volumes = mounted.compactMap { url in
@@ -1016,6 +1247,7 @@ final class AppModel {
             playlists = saved.playlists
             settings = saved.settings
             blacklist = saved.blacklist ?? []
+            backups.load(saved.backups ?? [])
         } catch {
             // Garde l'ancien fichier de côté au lieu de l'écraser.
             let backup = stateFile.deletingPathExtension().appendingPathExtension("illisible-\(Int(Date().timeIntervalSince1970)).json")
@@ -1034,7 +1266,7 @@ final class AppModel {
 
     private func save() {
         do {
-            try JSONEncoder().encode(SavedState(playlists: playlists, settings: settings, blacklist: blacklist)).write(to: stateFile, options: .atomic)
+            try JSONEncoder().encode(SavedState(playlists: playlists, settings: settings, blacklist: blacklist, backups: backups.backups)).write(to: stateFile, options: .atomic)
         } catch {
             alert = "Sauvegarde impossible : \(error.localizedDescription)"
         }
@@ -1064,7 +1296,7 @@ extension Playlist {
     /// Morceaux qui cherchent un fichier, sauf ceux en attente d'un choix sur un doublon.
     var openEntries: [TrackEntry] {
         let held = heldIDs
-        return entries.filter { $0.exclusion == nil && $0.state.isOpen && !held.contains($0.id) }
+        return entries.filter { $0.exclusion == nil && $0.replaces == nil && $0.state.isOpen && !held.contains($0.id) }
     }
 }
 

@@ -23,6 +23,9 @@ struct RootView: View {
                                 .tag(DownloadsView.selectionID)
                         }
                         Label("Liste noire", systemImage: "nosign").badge(model.blacklist.count + model.playlists.reduce(0) { $0 + ($1.blacklist?.count ?? 0) }).tag(BlacklistView.selectionID)
+                        Label("Clé USB", systemImage: "externaldrive")
+                            .badge(model.playlists.reduce(0) { $0 + $1.entries.count { $0.currentReport?.hasProblem == true } })
+                            .tag(KeyView.selectionID)
                         let masters = model.playlists.filter(\.isMaster), singles = model.playlists.filter { !$0.isMaster }
                         if !masters.isEmpty { Section("Master playlists") { rows(masters) } }
                         if !singles.isEmpty { Section("Playlists") { rows(singles) } }
@@ -45,6 +48,8 @@ struct RootView: View {
                         DownloadsView()
                     } else if model.selection == BlacklistView.selectionID {
                         BlacklistView()
+                    } else if model.selection == KeyView.selectionID {
+                        KeyView()
                     } else if let playlist = model.playlist(model.selection) {
                         PlaylistView(playlist: playlist).id(playlist.id)
                     } else {
@@ -76,11 +81,12 @@ struct RootView: View {
 
     private func rows(_ playlists: [Playlist]) -> some View {
         ForEach(playlists) { playlist in
-            SidebarRow(playlist: playlist)
+            let isOffline = model.isOffline(playlist)
+            SidebarRow(playlist: playlist, isOffline: isOffline)
                 .contextMenu {
-                    Button("Synchroniser") { Task { await model.refresh(playlist.id) } }
+                    Button("Synchroniser") { Task { await model.refresh(playlist.id) } }.disabled(isOffline)
                     if playlist.isMaster { Button("Renommer…") { newName = playlist.name; toRename = playlist } }
-                    Button("Retirer…", role: .destructive) { toRemove = playlist }
+                    Button("Retirer…", role: .destructive) { toRemove = playlist }.disabled(isOffline)
                 }
         }
     }
@@ -143,14 +149,15 @@ private struct ImportField: View {
 
 private struct SidebarRow: View {
     var playlist: Playlist
+    var isOffline: Bool
 
     var body: some View {
         let tally = Tally(playlist)
         HStack(spacing: 10) {
-            Artwork(track: playlist.entries.first?.track, size: 34)
+            Artwork(track: playlist.entries.first?.track, size: 34).opacity(isOffline ? 0.5 : 1)
             VStack(alignment: .leading, spacing: 2) {
-                Text(playlist.name).lineLimit(1)
-                Text("\(tally.done) sur \(tally.wanted)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text(playlist.name).lineLimit(1).foregroundStyle(isOffline ? .secondary : .primary)
+                Text(isOffline ? "Hors ligne" : "\(tally.done) sur \(tally.wanted)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         }
         .padding(.vertical, 3)

@@ -33,24 +33,25 @@ struct PlaylistView: View {
     @State private var search = ""
     /// Morceaux cochés pour le téléchargement.
     @State private var checked: Set<String> = []
+    @State private var confirmsLostKey = false
     var playlist: Playlist
 
     var body: some View {
-        let tally = Tally(playlist), held = playlist.heldIDs
+        let tally = Tally(playlist), held = playlist.heldIDs, isOffline = model.isOffline(playlist)
         let newIDs = model.syncReports[playlist.id]?.newIDs ?? []
         let rows = playlist.entries.enumerated().filter { _, entry in
             filter.includes(entry, isHeld: held.contains(entry.id)) && (search.isEmpty
                 || "\(entry.track.title) \(entry.track.artist)".localizedStandardContains(search))
         }
         VStack(spacing: 0) {
-            header(tally, visible: rows.map(\.element))
+            header(tally, visible: rows.map(\.element), isOffline: isOffline)
             Divider()
             if filter == .duplicates {
                 DuplicatesView(playlist: playlist)
             } else {
                 List(rows, id: \.element.id) { index, entry in
                     TrackRow(number: index + 1, entry: entry, playlist: playlist, isNew: newIDs.contains(entry.id),
-                             isHeld: held.contains(entry.id), showDoubt: { filter = .duplicates },
+                             isHeld: held.contains(entry.id), isOffline: isOffline, showDoubt: { filter = .duplicates },
                              check: showsChecks(tally) ? check(for: entry) : nil, canCheck: canDownload(entry, held: held))
                         .listRowSeparator(.hidden)
                 }
@@ -64,12 +65,17 @@ struct PlaylistView: View {
         }
         .navigationTitle(playlist.name)
         .searchable(text: $search, prompt: "Titre ou artiste")
+        .confirmationDialog("Utiliser une autre clé pour « \(playlist.name) » ?", isPresented: $confirmsLostKey) {
+            Button("Choisir un autre dossier…") { model.chooseDestination(for: playlist, keyIsLost: true) }
+        } message: {
+            Text("Les morceaux rangés sur l'ancienne clé seront à récupérer de nouveau. Si tu as une sauvegarde, copie-la d'abord sur la nouvelle clé : ils y seront reconnus.")
+        }
         .toolbar {
             Button("Synchroniser", systemImage: "arrow.triangle.2.circlepath") { Task { await model.refresh(playlist.id) } }
                 .labelStyle(.titleAndIcon)
                 .help("Récupère les morceaux ajoutés depuis la dernière fois et cherche à nouveau les fichiers")
                 .keyboardShortcut("r")
-                .disabled(model.refreshing.contains(playlist.id))
+                .disabled(isOffline || model.refreshing.contains(playlist.id))
         }
     }
 
@@ -119,7 +125,7 @@ struct PlaylistView: View {
         }
     }
 
-    private func header(_ tally: Tally, visible: [TrackEntry]) -> some View {
+    private func header(_ tally: Tally, visible: [TrackEntry], isOffline: Bool) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
                 Artwork(track: playlist.entries.first?.track, size: 84)
@@ -135,9 +141,19 @@ struct PlaylistView: View {
                 folderChip(icon: "tray.and.arrow.down", title: "Récupère depuis",
                            value: URL(fileURLWithPath: model.settings.inbox).lastPathComponent)
                 Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                destinationMenu
+                destinationMenu.disabled(isOffline)
+                Toggle("Versions longues", isOn: Binding { playlist.prefersExtended == true } set: { model.setPrefersExtended($0, for: playlist.id) })
+                    .toggleStyle(.checkbox)
+                    .help("Cherche d'abord la version « extended » de chaque morceau, puis la version normale")
                 Spacer()
                 if model.isScanning { ProgressView().controlSize(.small).help("Recherche des fichiers…") }
+            }
+            if isOffline, let destination = playlist.destination {
+                HStack {
+                    Label("Hors ligne : « \(destination.volumeName) » n'est pas branchée. Tu peux chercher et télécharger, tout sera rangé à son retour.",
+                          systemImage: "externaldrive.badge.xmark").font(.callout).foregroundStyle(.orange).lineLimit(3)
+                    Button("Clé perdue ?") { confirmsLostKey = true }.controlSize(.small)
+                }
             }
             if let sources = playlist.sources { SourcesBar(playlist: playlist, sources: sources) }
             ForEach(model.syncReports[playlist.id]?.failures ?? [], id: \.self) { notice("Synchronisation impossible. \($0)") }
@@ -245,6 +261,8 @@ private struct TrackRow: View {
     var playlist: Playlist
     var isNew: Bool
     var isHeld: Bool
+    /// La clé est débranchée : le fichier rangé est hors d'atteinte.
+    var isOffline: Bool
     var showDoubt: () -> Void
     /// Absent quand il n'y a rien à télécharger dans la playlist.
     var check: Binding<Bool>?
@@ -259,10 +277,12 @@ private struct TrackRow: View {
                     .opacity(canCheck ? 1 : 0).disabled(!canCheck).accessibilityHidden(!canCheck)
             }
             Text("\(number)").monospacedDigit().foregroundStyle(.tertiary).frame(width: 30, alignment: .trailing)
-            Artwork(track: entry.track, size: 40).opacity(isExcluded ? 0.4 : 1)
+            Artwork(track: entry.track, size: 40).opacity(isExcluded || isUnreachable ? 0.4 : 1)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(entry.track.title).lineLimit(1).foregroundStyle(isExcluded ? .secondary : .primary)
+                    Text(entry.track.title).lineLimit(1).foregroundStyle(isExcluded || isUnreachable ? .secondary : .primary)
+                    if entry.isLossless { LosslessIcon() }
+                    if entry.isExtended == true { Text("Extended").font(.caption2).foregroundStyle(.secondary) }
                     if isNew, !isExcluded {
                         Text("Nouveau").font(.caption2.bold()).foregroundStyle(.tint)
                             .padding(.horizontal, 6).padding(.vertical, 1).background(.tint.opacity(0.15), in: .capsule)
@@ -289,8 +309,14 @@ private struct TrackRow: View {
         .contextMenu {
             if canAssign, model.settings.soulseek.enabled, !isHeld { Button("Recherche manuelle…") { openSearch() } }
             if canAssign { Button("Choisir le fichier…") { model.chooseFile(for: entry, in: playlist.id) } }
-            if entry.state != .missing { Button("Afficher dans le Finder") { model.reveal(entry, in: playlist.id) } }
-            if entry.state.isFiled { Button("Refaire le fichier (format, tags, jaquette)") { model.rebuild(entry, in: playlist.id) } }
+            if entry.state != .missing {
+                Button(isPlaying ? "Arrêter l'extrait" : "Écouter un extrait") { model.listen(to: entry, in: playlist.id) }.disabled(isUnreachable)
+                Button("Afficher dans le Finder") { model.reveal(entry, in: playlist.id) }.disabled(isUnreachable)
+            }
+            if entry.state.isFiled, entry.exclusion == nil {
+                if model.settings.soulseek.enabled { Button("Remplacer par un autre fichier…") { openSearch() }.disabled(isOffline) }
+                Button("Refaire le fichier (format, tags, jaquette)") { model.rebuild(entry, in: playlist.id) }.disabled(isOffline)
+            }
             Divider()
             switch entry.exclusion {
             case .blacklisted, .blacklistedHere: Button("Retirer de la liste noire") { restore() }
@@ -313,6 +339,10 @@ private struct TrackRow: View {
         case nil: break
         }
     }
+
+    private var isUnreachable: Bool { isOffline && entry.state.isFiled }
+
+    private var isPlaying: Bool { model.preview.playing == EntryKey(playlist: playlist.id, entry: entry.id).id }
 
     private var isRefused: Bool { entry.exclusion == .blacklisted || entry.exclusion == .blacklistedHere }
 
@@ -361,14 +391,18 @@ private struct TrackRow: View {
             .labelStyle(.iconOnly).buttonStyle(.borderless).help("Choisir soi-même un fichier sur Soulseek")
     }
 
+    private func downloadView(_ item: DownloadItem) -> some View {
+        HStack(spacing: 6) {
+            DownloadStatusView(item: item) { model.cancelDownload(entry.id) } retry: { model.downloads.retry(entry.id) }
+            if item.failure != nil { searchButton }
+        }
+    }
+
     @ViewBuilder private var stateView: some View {
         switch entry.state {
         case .missing:
             if let item = model.downloads[entry.id] {
-                HStack(spacing: 6) {
-                    DownloadStatusView(item: item) { model.downloads.cancel(entry.id) } retry: { model.downloads.retry(entry.id) }
-                    if item.failure != nil { searchButton }
-                }
+                downloadView(item)
             } else if model.settings.soulseek.enabled {
                 HStack(spacing: 6) {
                     Text("Manquant").font(.callout).foregroundStyle(.tertiary)
@@ -387,12 +421,14 @@ private struct TrackRow: View {
             }
         case .review:
             HStack(spacing: 6) {
+                Button(isPlaying ? "Arrêter" : "Écouter", systemImage: isPlaying ? "stop.fill" : "play.fill") { model.listen(to: entry, in: playlist.id) }
+                    .labelStyle(.iconOnly).help("Écouter un extrait de 30 secondes")
                 Button("Non") { model.reject(entry, in: playlist.id) }
                 Button("C'est le bon") { model.accept(entry, in: playlist.id) }.buttonStyle(.borderedProminent)
             }
             .controlSize(.small)
         case .ready:
-            Label(playlist.destination == nil ? "Trouvé" : "En attente", systemImage: "checkmark.circle")
+            Label(playlist.destination == nil ? "Trouvé" : isOffline ? "Attend la clé" : "En attente", systemImage: "checkmark.circle")
                 .font(.callout).foregroundStyle(.secondary)
         case .processing:
             HStack(spacing: 6) {
@@ -400,7 +436,14 @@ private struct TrackRow: View {
                 Text("Rangement…").font(.callout).foregroundStyle(.secondary)
             }
         case .done:
-            Label("Rangé", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green)
+            if entry.replaces != nil, let item = model.downloads[entry.id], item.phase != .done {
+                downloadView(item).help("Remplacement en cours")
+            } else if let report = entry.currentReport, report.hasProblem {
+                Label("À revoir", systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange).help(report.summary)
+            } else {
+                Label("Rangé", systemImage: "checkmark.circle.fill").font(.callout)
+                    .foregroundStyle(isOffline ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.green))
+            }
         case .failed:
             HStack(spacing: 6) {
                 Button("Ignorer ce fichier") { model.reject(entry, in: playlist.id) }

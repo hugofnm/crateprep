@@ -221,10 +221,20 @@ private struct DownloadSettings: View {
                     LabeledContent("Utilisateurs essayés par morceau", value: "\(model.settings.soulseek.maxSources)")
                 }
                 Toggle("Télécharger automatiquement les manquants", isOn: $model.settings.soulseek.autoDownload)
+                Toggle("Chercher à nouveau les introuvables chaque jour", isOn: $model.settings.soulseek.retriesDaily)
             } header: {
                 Text("Essais")
             } footer: {
-                Text("Si un utilisateur refuse ou ne répond pas, le suivant est essayé.")
+                Text("Si un utilisateur refuse ou ne répond pas, le suivant est essayé. Rien n'est cherché quand l'app est fermée.")
+            }
+            if !model.settings.soulseek.blockedUsers.isEmpty {
+                Section("Utilisateurs bloqués") {
+                    ForEach(model.settings.soulseek.blockedUsers, id: \.self) { name in
+                        LabeledContent(name) {
+                            Button("Débloquer") { model.settings.soulseek.blockedUsers.removeAll { $0 == name } }
+                        }
+                    }
+                }
             }
             Section {
                 LabeledContent("Dossier") {

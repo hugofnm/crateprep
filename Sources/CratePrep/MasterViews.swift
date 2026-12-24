@@ -95,13 +95,13 @@ struct SourcesBar: View {
                 ForEach(sources) { source in
                     Menu {
                         Button("Ouvrir dans le navigateur") { NSWorkspace.shared.open(source.url) }
-                        Button("Sortir de la master playlist") { Task { await model.detach(source.id, from: playlist.id) } }
+                        Button("Sortir de la master playlist") { Task { await model.detach(source.id, from: playlist.id) } }.disabled(model.isOffline(playlist))
                     } label: {
                         Text("\(source.name) · \(MusicService(host: source.url.host())?.label ?? "") · \(source.tracks.count)")
                     }
                     .fixedSize()
                 }
-                Button("Ajouter une playlist", systemImage: "plus") { showsAdd = true }
+                Button("Ajouter une playlist", systemImage: "plus") { showsAdd = true }.disabled(model.isOffline(playlist))
             }
             .controlSize(.small)
         }
@@ -138,7 +138,7 @@ struct DuplicatesView: View {
                                     side(tracks[entry.track.songID] ?? entry.track)
                                     Image(systemName: "equal").foregroundStyle(.tertiary)
                                     side(track)
-                                    Button("Séparer") { Task { await model.separate(id, from: entry, in: playlist.id) } }
+                                    Button("Séparer") { Task { await model.separate(id, from: entry, in: playlist.id) } }.disabled(model.isOffline(playlist))
                                         .controlSize(.small).help("Ce sont deux morceaux différents : garder les deux")
                                 }
                             }
@@ -147,7 +147,7 @@ struct DuplicatesView: View {
                 }
             }
             if decisions > 0 {
-                Button("Oublier mes choix (\(decisions))") { Task { await model.forgetDecisions(in: playlist.id) } }
+                Button("Oublier mes choix (\(decisions))") { Task { await model.forgetDecisions(in: playlist.id) } }.disabled(model.isOffline(playlist))
                     .help("Remet les doublons déjà tranchés dans « À vérifier »")
             }
         }
@@ -161,7 +161,7 @@ struct DuplicatesView: View {
                 choice(first, over: second, doubt)
                 choice(second, over: first, doubt)
             }
-            Button("Garder les deux") { Task { await model.decide(doubt, keep: nil, in: playlist.id) } }.controlSize(.small)
+            Button("Garder les deux") { Task { await model.decide(doubt, keep: nil, in: playlist.id) } }.disabled(model.isOffline(playlist)).controlSize(.small)
         }
         .padding(.vertical, 8)
     }
@@ -171,7 +171,7 @@ struct DuplicatesView: View {
         let isLocked = other.state.isFiled && !entry.state.isFiled
         return VStack(alignment: .leading, spacing: 8) {
             side(entry.track, sources: entry.sources)
-            Button("Garder seulement celui-ci") { Task { await model.decide(doubt, keep: entry.id, in: playlist.id) } }
+            Button("Garder seulement celui-ci") { Task { await model.decide(doubt, keep: entry.id, in: playlist.id) } }.disabled(model.isOffline(playlist))
                 .controlSize(.small)
                 .disabled(isLocked)
                 .help(isLocked ? "L'autre version est déjà rangée sur la clé" : "L'autre version ne sera pas téléchargée")

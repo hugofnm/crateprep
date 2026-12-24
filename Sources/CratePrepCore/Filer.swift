@@ -26,12 +26,13 @@ public actor Filer {
     /// Range un fichier et renvoie son nom final. L'original n'est mis à la corbeille qu'après relecture de la copie.
     /// - `rules` : format et qualité voulus. Par défaut, rien n'est converti.
     /// - `permanently` : supprime l'original au lieu de le mettre à la corbeille.
-    /// - `rebuild` : refait un fichier déjà rangé ; l'ancien part à la corbeille.
+    /// - `replacing` : fichier déjà rangé que celui-ci remplace ; il part à la corbeille. Ce peut être `source` lui-même, pour le refaire.
     /// - `note` : reçoit ce qui mérite d'être écrit dans le journal.
     public func file(_ source: URL, track: Track, into folder: URL, trashOriginal: Bool, permanently: Bool = false, rules: ConversionRules = ConversionRules(),
-                     rebuild: Bool = false, note: @Sendable (String) -> Void = { _ in }) async throws -> String {
+                     replacing old: URL? = nil, note: @Sendable (String) -> Void = { _ in }) async throws -> String {
         let manager = FileManager.default
         guard manager.fileExists(atPath: source.path) else { throw FilingError.sourceMissing }
+        let rebuild = old?.standardizedFileURL == source.standardizedFileURL
         // Déjà au bon endroit : rien à copier.
         let root = folder.resolvingSymlinksInPath().path + "/", sourcePath = source.resolvingSymlinksInPath().path
         if !rebuild, sourcePath.hasPrefix(root) { return String(sourcePath.dropFirst(root.count)) }
@@ -70,7 +71,10 @@ public actor Filer {
 
         let existing = folder.appendingPathComponent(FileNaming.fileName(for: track, extension: format.fileExtension))
         if manager.contentsEqual(atPath: existing.path, andPath: check.path) {
-            if trashOriginal { Self.discard(source, permanently) }
+            if let old, old.standardizedFileURL != existing.standardizedFileURL, manager.fileExists(atPath: old.path) {
+                try manager.trashItem(at: old, resultingItemURL: nil)
+            }
+            if trashOriginal, !rebuild { Self.discard(source, permanently) }
             return existing.lastPathComponent
         }
 
@@ -78,7 +82,7 @@ public actor Filer {
         do {
             try Self.write(bytes, to: partial)
             guard try Self.readBack(partial) == Data(bytes) else { throw FilingError.copyMismatch }
-            if rebuild { try manager.trashItem(at: source, resultingItemURL: nil) }
+            if let old, manager.fileExists(atPath: old.path) { try manager.trashItem(at: old, resultingItemURL: nil) }
             let destination = Self.freeName(for: track, extension: format.fileExtension, in: folder)
             try manager.moveItem(at: partial, to: destination)
             Self.removeSidecars(of: [partial, destination])
@@ -128,7 +132,7 @@ public actor Filer {
     }
 
     /// En FAT32, macOS range les attributs étendus dans des fichiers « ._ » que les platines affichent comme des morceaux.
-    private static func removeSidecars(of urls: [URL]) {
+    static func removeSidecars(of urls: [URL]) {
         for url in urls {
             for name in ["com.apple.provenance", "com.apple.quarantine"] { removexattr(url.path, name, 0) }
             let sidecar = url.deletingLastPathComponent().appendingPathComponent("._\(url.lastPathComponent)")

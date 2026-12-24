@@ -42,6 +42,20 @@ public struct Track: Codable, Hashable, Sendable {
         return url
     }
 
+    /// Titre à écrire pour la version longue.
+    public var extended: Track {
+        var track = self
+        guard !Self.isExtended(title) else { return track }
+        let short = title.replacingOccurrences(of: #"\s*([\(\[]|-\s)\s*(radio (edit|version|mix)|original( mix)?|edit|single version)\s*([\)\]]|$)"#,
+                                               with: "", options: [.regularExpression, .caseInsensitive])
+        track.title = (short.isEmpty ? title : short) + " (Extended Mix)"
+        // La durée annoncée est celle de la version courte.
+        track.duration = nil
+        return track
+    }
+
+    public static func isExtended(_ name: String) -> Bool { TitleWords.words(name.replacingOccurrences(of: "_", with: " ")).contains("extended") }
+
     /// Prend chez `other`, qui est le même morceau, les informations absentes ici.
     mutating func complete(with other: Track) {
         if album.isEmpty {
@@ -89,6 +103,38 @@ public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
     public var exclusion: Exclusion?
     /// Voulu ici même s'il est aussi dans une autre playlist.
     public var allowsCopy: Bool?
+    /// Fichier rangé que le nouveau remplacera.
+    public var replaces: String?
+    /// Le fichier trouvé est la version longue.
+    public var isExtended: Bool?
+    /// Dernier essai sans succès sur Soulseek.
+    public var notFoundAt: Date?
+    /// Contrôle du fichier rangé.
+    public var report: FileReport?
+
+    /// Abandonne le fichier proposé : l'ancien reprend sa place, sinon le morceau manque.
+    public mutating func withdraw() {
+        state = replaces.map { .done(fileName: $0) } ?? .missing
+        // Nos noms de fichiers gardent la mention.
+        isExtended = replaces.map(Track.isExtended) == true ? true : nil
+        replaces = nil
+    }
+
+    /// Le morceau tel qu'il faut l'écrire dans les tags et le nom du fichier.
+    public var filedTrack: Track { isExtended == true ? track.extended : track }
+
+    /// Le contrôle, s'il porte bien sur le fichier rangé actuel.
+    public var currentReport: FileReport? {
+        guard case .done(let name) = state, let report, report.fileName == name else { return nil }
+        return report
+    }
+
+    /// Rangé dans un format sans perte, et pas un faux connu.
+    public var isLossless: Bool {
+        guard case .done(let name) = state else { return false }
+        if let report = currentReport { return report.isLossless && report.doubt == nil && !report.isDamaged }
+        return ["flac", "aiff", "aif", "wav"].contains((name as NSString).pathExtension.lowercased())
+    }
 
     /// Tous les identifiants qui désignent ce morceau.
     public var songIDs: Set<String> { Set([track.songID] + (members ?? [])) }
@@ -117,6 +163,8 @@ public struct Playlist: Codable, Identifiable, Sendable {
     public var lastSync: Date?
     /// Morceaux refusés dans cette playlist seulement.
     public var blacklist: [Track]?
+    /// Cherche d'abord la version longue de chaque morceau.
+    public var prefersExtended: Bool?
 
     public var isMaster: Bool { sources != nil }
     /// Morceaux mis en pause tant qu'un doute n'est pas levé.
@@ -142,6 +190,7 @@ public struct Playlist: Codable, Identifiable, Sendable {
     public mutating func inheritProgress(from old: Playlist) {
         destination = old.destination
         blacklist = old.blacklist
+        prefersExtended = old.prefersExtended
         inheritProgress(from: old.entries)
     }
 
@@ -163,6 +212,10 @@ public struct Playlist: Codable, Identifiable, Sendable {
             used.formUnion(found)
             entries[index].state = old[best].state
             entries[index].exclusion = old[best].exclusion
+            entries[index].replaces = old[best].replaces
+            entries[index].isExtended = old[best].isExtended
+            entries[index].notFoundAt = old[best].notFoundAt
+            entries[index].report = old[best].report
             if found.contains(where: { old[$0].allowsCopy == true }) { entries[index].allowsCopy = true }
             entries[index].rejected = found.reduce(into: []) { $0.formUnion(old[$1].rejected) }
             if entries[index].track.genre == nil, old[best].track.songID == entries[index].track.songID {
