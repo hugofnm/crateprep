@@ -1,13 +1,14 @@
 import Foundation
 
 public enum FilingError: LocalizedError {
-    case sourceMissing, notEnoughSpace, copyMismatch, artworkUnavailable
+    case sourceMissing, notEnoughSpace, copyMismatch, artworkUnavailable, conversionFailed
 
     public var errorDescription: String? {
         switch self {
         case .sourceMissing: "Le fichier d'origine a disparu."
         case .notEnoughSpace: "Plus assez de place dans le dossier de destination."
         case .artworkUnavailable: "Jaquette impossible à télécharger. Vérifie ta connexion, puis réessaie."
+        case .conversionFailed: "La conversion du fichier a échoué."
         case .copyMismatch: "La copie ne correspond pas à l'original. Vérifie la clé."
         }
     }
@@ -15,23 +16,45 @@ public enum FilingError: LocalizedError {
 
 /// Ajoute les métadonnées puis range les fichiers, un par un.
 public actor Filer {
-    private let session: URLSession
-    private var artwork: [String: [UInt8]] = [:]
+    private let artwork: ArtworkFinder?
 
-    public init(session: URLSession = .shared) { self.session = session }
+    /// `findsCovers` à `false` évite tout accès au réseau.
+    public init(session: URLSession = .shared, findsCovers: Bool = true) {
+        artwork = findsCovers ? ArtworkFinder(session: session) : nil
+    }
 
     /// Range un fichier et renvoie son nom final. L'original n'est mis à la corbeille qu'après relecture de la copie.
-    public func file(_ source: URL, track: Track, into folder: URL, trashOriginal: Bool) async throws -> String {
+    /// - `rules` : format et qualité voulus. Par défaut, rien n'est converti.
+    /// - `permanently` : supprime l'original au lieu de le mettre à la corbeille.
+    /// - `rebuild` : refait un fichier déjà rangé ; l'ancien part à la corbeille.
+    /// - `note` : reçoit ce qui mérite d'être écrit dans le journal.
+    public func file(_ source: URL, track: Track, into folder: URL, trashOriginal: Bool, permanently: Bool = false, rules: ConversionRules = ConversionRules(),
+                     rebuild: Bool = false, note: @Sendable (String) -> Void = { _ in }) async throws -> String {
         let manager = FileManager.default
         guard manager.fileExists(atPath: source.path) else { throw FilingError.sourceMissing }
         // Déjà au bon endroit : rien à copier.
         let root = folder.resolvingSymlinksInPath().path + "/", sourcePath = source.resolvingSymlinksInPath().path
-        if sourcePath.hasPrefix(root) { return String(sourcePath.dropFirst(root.count)) }
-        let original = [UInt8](try Data(contentsOf: source))
+        if !rebuild, sourcePath.hasPrefix(root) { return String(sourcePath.dropFirst(root.count)) }
+        var original = [UInt8](try Data(contentsOf: source))
         // Le contrôle passe avant tout : un fichier tronqué ne doit pas remplacer un bon téléchargement.
-        guard AudioFormat.detect(original) != nil else { throw TagError.unsupported }
-        let cover = try await cover(for: track)
-        let (bytes, format) = try TagWriter.tagged(original, values: TagValues(track: track, jpegArtwork: cover))
+        guard let found = AudioFormat.detect(original) else { throw TagError.unsupported }
+        let cover = try await artwork?.cover(for: track)
+        if let cover { note("jaquette trouvée via \(cover.source)") } else { note("aucune jaquette trouvée") }
+        // L'extension peut mentir, et la conversion s'y fie.
+        let input = manager.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(found.fileExtension)")
+        defer { try? manager.removeItem(at: input) }
+        try Data(original).write(to: input)
+        try AudioScanner.verifyPlayable(input)
+        let target = AudioConverter.target(for: found, preferences: rules.formats)
+        if try target != nil || AudioConverter.exceeds(input, rules.lossless) {
+            let converted = try AudioConverter.convert(input, to: target ?? found, rules: rules)
+            defer { try? manager.removeItem(at: converted) }
+            let before = original.count
+            original = [UInt8](try Data(contentsOf: converted))
+            let sizes = [before, original.count].map { Int64($0).formatted(.byteCount(style: .file)) }
+            note("converti de \(found.fileExtension.uppercased()) (\(sizes[0])) en \((target ?? found).fileExtension.uppercased()) (\(sizes[1]))")
+        }
+        let (bytes, format) = try TagWriter.tagged(original, values: TagValues(track: track, jpegArtwork: cover?.jpeg))
 
         let check = manager.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(format.fileExtension)")
         defer { try? manager.removeItem(at: check) }
@@ -47,7 +70,7 @@ public actor Filer {
 
         let existing = folder.appendingPathComponent(FileNaming.fileName(for: track, extension: format.fileExtension))
         if manager.contentsEqual(atPath: existing.path, andPath: check.path) {
-            if trashOriginal { try? manager.trashItem(at: source, resultingItemURL: nil) }
+            if trashOriginal { Self.discard(source, permanently) }
             return existing.lastPathComponent
         }
 
@@ -55,12 +78,12 @@ public actor Filer {
         do {
             try Self.write(bytes, to: partial)
             guard try Self.readBack(partial) == Data(bytes) else { throw FilingError.copyMismatch }
+            if rebuild { try manager.trashItem(at: source, resultingItemURL: nil) }
             let destination = Self.freeName(for: track, extension: format.fileExtension, in: folder)
             try manager.moveItem(at: partial, to: destination)
             Self.removeSidecars(of: [partial, destination])
-            if trashOriginal, source.standardizedFileURL != destination.standardizedFileURL {
-                // Si la corbeille refuse, l'original reste en place : rien n'est perdu.
-                try? manager.trashItem(at: source, resultingItemURL: nil)
+            if trashOriginal, !rebuild, source.standardizedFileURL != destination.standardizedFileURL {
+                Self.discard(source, permanently)
             }
             return destination.lastPathComponent
         } catch {
@@ -70,20 +93,9 @@ public actor Filer {
         }
     }
 
-    /// Sans réseau, mieux vaut réessayer plus tard que ranger un morceau sans jaquette.
-    /// Si Apple répond mais n'a pas d'image, le morceau est rangé quand même.
-    private func cover(for track: Track) async throws -> [UInt8]? {
-        guard let url = track.artworkURL(size: 800) else { return nil }
-        if let cached = artwork[url.absoluteString] { return cached }
-        for attempt in 0..<2 {
-            if attempt > 0 { try await Task.sleep(for: .seconds(1)) }
-            guard let (data, response) = try? await session.data(from: url) else { continue }
-            guard (response as? HTTPURLResponse)?.statusCode == 200, data.starts(with: [0xFF, 0xD8]) else { return nil }
-            if artwork.count > 100 { artwork.removeAll() }
-            artwork[url.absoluteString] = [UInt8](data)
-            return [UInt8](data)
-        }
-        throw FilingError.artworkUnavailable
+    /// Si la corbeille refuse, l'original reste en place : rien n'est perdu.
+    private static func discard(_ url: URL, _ permanently: Bool) {
+        if permanently { try? FileManager.default.removeItem(at: url) } else { try? FileManager.default.trashItem(at: url, resultingItemURL: nil) }
     }
 
     private static func write(_ bytes: [UInt8], to url: URL) throws {

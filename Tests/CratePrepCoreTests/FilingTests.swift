@@ -94,7 +94,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         let data = try Data(contentsOf: source)
         try data.prefix(data.count * 6 / 10).write(to: source)
         let target = root.appendingPathComponent("usb")
-        await #expect(throws: (any Error).self) { try await Filer().file(source, track: track, into: target, trashOriginal: true) }
+        await #expect(throws: (any Error).self) { try await Filer(findsCovers: false).file(source, track: track, into: target, trashOriginal: true) }
         #expect(FileManager.default.fileExists(atPath: source.path))
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: target.path)) ?? []).isEmpty)
     }
@@ -105,7 +105,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         let disguised = root.appendingPathComponent("menteur.mp3")
         try FileManager.default.copyItem(at: flac, to: disguised)
         let target = root.appendingPathComponent("usb")
-        let filer = Filer()
+        let filer = Filer(findsCovers: false)
         #expect(try await filer.file(disguised, track: track, into: target, trashOriginal: false) == "Beyoncé - Été _ Hiver.flac")
         // Même nom mais contenu différent : les deux sont gardés.
         let other = try makeAudio("flac", ["-c:a", "flac", "-t", "2"], name: "autre")
@@ -116,7 +116,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
     @Test func filingTwiceDoesNotDuplicate() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let source = try makeAudio("mp3", ["-c:a", "libmp3lame"])
-        let target = root.appendingPathComponent("usb"), filer = Filer()
+        let target = root.appendingPathComponent("usb"), filer = Filer(findsCovers: false)
         let name = try await filer.file(source, track: track, into: target, trashOriginal: false)
         #expect(try await filer.file(source, track: track, into: target, trashOriginal: false) == name)
         #expect(try await filer.file(target.appendingPathComponent(name), track: track, into: target, trashOriginal: true) == name)
@@ -157,5 +157,98 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         let folder = root.appendingPathComponent("Pas encore/créé")
         let destination = try #require(Destination(folder: folder))
         #expect(destination.resolve()?.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path)
+    }
+
+    /// Sans perte, le son doit être identique au bit près après conversion.
+    @Test(arguments: [("flac", "s16", AudioFormat.aiff), ("flac", "s32", .aiff), ("flac", "s16", .wav), ("aiff", "", .flac), ("wav", "", .aiff)])
+    func convertsLosslessly(_ ext: String, _ depth: String, _ target: AudioFormat) throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let codec = switch ext {
+        case "flac": ["-c:a", "flac", "-sample_fmt", depth, "-ar", "48000", "-ac", "2"]
+        case "aiff": ["-c:a", "pcm_s24be"]
+        default: ["-c:a", "pcm_s16le"]
+        }
+        let source = try makeAudio(ext, codec)
+        let output = try AudioConverter.convert(source, to: target)
+        defer { try? FileManager.default.removeItem(at: output) }
+        #expect(AudioFormat.detect([UInt8](try Data(contentsOf: output))) == target)
+        if target == .aiff { #expect([UInt8](try Data(contentsOf: output)).code(8) == "AIFF") }
+        func hash(_ url: URL) throws -> String { try run(ffmpeg!, ["-i", url.path, "-map", "0:a", "-c:a", "pcm_s32le", "-f", "md5", "-"]) }
+        #expect(try hash(source) == hash(output))
+    }
+
+    @Test(arguments: [("mp3", ["-c:a", "libmp3lame"], AudioFormat.m4a), ("m4a", ["-c:a", "aac"], .mp3)])
+    func convertsBetweenLossyFormats(_ ext: String, _ codec: [String], _ target: AudioFormat) throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard target != .mp3 || AudioConverter.mp3Encoder != nil else { return }
+        let output = try AudioConverter.convert(try makeAudio(ext, codec), to: target)
+        defer { try? FileManager.default.removeItem(at: output) }
+        #expect(AudioFormat.detect([UInt8](try Data(contentsOf: output))) == target)
+    }
+
+    @Test func convertsWhenFilingAndRebuilds() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var offline = track
+        offline.artworkTemplate = nil
+        let flac = try makeAudio("flac", ["-c:a", "flac"]), usb = root.appendingPathComponent("usb"), filer = Filer(findsCovers: false)
+        let name = try await filer.file(flac, track: track, into: usb, trashOriginal: false, rules: ConversionRules(formats: [.aiff, .mp3]))
+        #expect(name == "Beyoncé - Été _ Hiver.aiff")
+        let again = try await filer.file(usb.appendingPathComponent(name), track: offline, into: usb, trashOriginal: false,
+                                         rules: ConversionRules(formats: [.aiff]), rebuild: true)
+        #expect(again == name)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: usb.path) == [name])
+        // Un format voulu n'est jamais converti, ni un format avec perte vers un format sans perte.
+        #expect(AudioConverter.target(for: .mp3, preferences: [.aiff, .mp3]) == nil)
+        #expect(AudioConverter.target(for: .mp3, preferences: [.aiff]) == nil)
+    }
+
+    @Test func normalizesCovers() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (name, size) in [("a.png", "1200x1200"), ("b.jpg", "300x300")] {
+            let url = root.appendingPathComponent(name)
+            try run(ffmpeg!, ["-y", "-f", "lavfi", "-i", "color=red:s=\(size)", "-frames:v", "1", url.path])
+            let jpeg = try #require(CoverImage.normalized(try Data(contentsOf: url)))
+            #expect(TagWriter.jpegSize(jpeg).width == (name == "a.png" ? 640 : 300))
+            #expect(Data(jpeg).range(of: Data("Exif".utf8)) == nil)
+            #expect(Data(jpeg).range(of: Data([0xFF, 0xC2])) == nil)
+        }
+    }
+
+    /// 96 kHz et 24 bits ramenés à ce que toutes les platines lisent ; un fichier déjà léger reste intact.
+    @Test(arguments: [("aiff", 96_000, 48_000), ("wav", 88_200, 44_100), ("flac", 96_000, 48_000)])
+    func lightensHeavyFiles(_ ext: String, _ rate: Int, _ expected: Int) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let heavyCodec = ["aiff": ["-c:a", "pcm_s24be"], "wav": ["-c:a", "pcm_s24le"], "flac": ["-c:a", "flac", "-sample_fmt", "s32"]][ext]!
+        let heavy = try makeAudio(ext, heavyCodec + ["-ar", "\(rate)", "-ac", "2"])
+        let rules = ConversionRules(lossless: .compatible), usb = root.appendingPathComponent("usb"), filer = Filer(findsCovers: false)
+        let name = try await filer.file(heavy, track: track, into: usb, trashOriginal: false, rules: rules)
+        let output = usb.appendingPathComponent(name)
+        #expect(output.pathExtension == ext)
+        let probe = try run(ffmpeg!.replacingOccurrences(of: "ffmpeg", with: "ffprobe"),
+                            ["-v", "error", "-select_streams", "a", "-show_entries", "stream=sample_rate,sample_fmt", "-of", "csv=p=0", output.path])
+        #expect(probe.contains("s16,\(expected)"))
+        #expect(try !AudioConverter.exceeds(output, .compatible))
+        let bytes = [UInt8](try Data(contentsOf: output))
+        if ext == "aiff" { #expect(bytes.code(8) == "AIFF") }
+        // PCM ordinaire, et non « extensible ».
+        if ext == "wav" { #expect(bytes.code(12) == "fmt " && bytes[16] == 16 && bytes[20] == 1 && bytes[21] == 0) }
+    }
+
+    @Test func spotsInflatedMP3() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard AudioConverter.mp3Encoder != nil else { return }
+        // Un bruit blanc remplit tout le spectre, comme un morceau très chargé.
+        let noise = root.appendingPathComponent("bruit.wav"), genuine = root.appendingPathComponent("vrai.flac")
+        _ = try run(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=d=12:r=44100:a=0.3", "-ac", "2", noise.path])
+        _ = try run(ffmpeg!, ["-v", "error", "-y", "-i", noise.path, genuine.path])
+        #expect(SpectrumCheck.fakeLossless(genuine) == nil)
+        for bitrate in [128, 320] {
+            let mp3 = root.appendingPathComponent("\(bitrate).mp3"), fake = root.appendingPathComponent("\(bitrate).flac")
+            _ = try run(ffmpeg!, ["-v", "error", "-y", "-i", noise.path, "-c:a", "libmp3lame", "-b:a", "\(bitrate)k", mp3.path])
+            _ = try run(ffmpeg!, ["-v", "error", "-y", "-i", mp3.path, "-ar", "48000", fake.path])
+            #expect(SpectrumCheck.fakeLossless(fake)?.contains("\(bitrate) kbps") == true)
+            // Un vrai MP3 n'a rien à cacher.
+            #expect(SpectrumCheck.fakeLossless(mp3) == nil)
+        }
     }
 }

@@ -23,6 +23,31 @@ public enum AudioScanner {
         return result
     }
 
+    /// Efface d'un dossier de l'app les fichiers que personne n'attend plus, puis les sous-dossiers vides.
+    /// Renvoie le nombre de fichiers effacés et la place libérée.
+    @discardableResult
+    public static func sweep(_ folder: URL, olderThan age: TimeInterval, keeping kept: Set<String> = []) -> (count: Int, bytes: Int64) {
+        let manager = FileManager.default, root = folder.resolvingSymlinksInPath()
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .addedToDirectoryDateKey]
+        guard let walker = manager.enumerator(at: root, includingPropertiesForKeys: Array(keys)) else { return (0, 0) }
+        var folders: [URL] = [], count = 0, bytes: Int64 = 0
+        for case let url as URL in walker {
+            guard let values = try? url.resourceValues(forKeys: keys) else { continue }
+            if values.isDirectory == true { folders.append(url); continue }
+            let date = max(values.contentModificationDate ?? .distantPast, values.addedToDirectoryDate ?? .distantPast)
+            guard -date.timeIntervalSinceNow >= age, !kept.contains(url.standardizedFileURL.path), !kept.contains(url.path) else { continue }
+            guard (try? manager.removeItem(at: url)) != nil, url.lastPathComponent != ".DS_Store" else { continue }
+            count += 1
+            bytes += Int64(values.fileSize ?? 0)
+        }
+        // Les plus profonds d'abord ; `rmdir` refuse un dossier qui contient encore quelque chose.
+        for url in folders.sorted(by: { $0.path.count > $1.path.count }) {
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if age == 0 || -date.timeIntervalSinceNow >= 1 { rmdir(url.path) }
+        }
+        return (count, bytes)
+    }
+
     public static func read(_ url: URL, origin: FileOrigin) async -> AudioCandidate {
         var candidate = AudioCandidate(path: url.path, origin: origin)
         let asset = AVURLAsset(url: url)

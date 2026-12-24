@@ -2,7 +2,7 @@ import CratePrepCore
 import SwiftUI
 
 private enum Filter: CaseIterable {
-    case all, missing, review, done, duplicates
+    case all, missing, review, done, duplicates, excluded
 
     func label(_ tally: Tally) -> String {
         switch self {
@@ -11,10 +11,13 @@ private enum Filter: CaseIterable {
         case .review: "À vérifier  \(tally.review)"
         case .done: "Rangés  \(tally.done)"
         case .duplicates: "Doublons ?  \(tally.doubts)"
+        case .excluded: "Écartés  \(tally.excluded)"
         }
     }
 
-    func includes(_ state: TrackState, isHeld: Bool) -> Bool {
+    func includes(_ entry: TrackEntry, isHeld: Bool) -> Bool {
+        let state = entry.state
+        if entry.exclusion != nil, !state.isFiled { return self == .all || self == .excluded }
         // Un morceau en pause n'est ni manquant ni à vérifier : il attend un choix.
         if isHeld, self != .all, !state.isFiled { return false }
         return switch (self, state) {
@@ -36,7 +39,7 @@ struct PlaylistView: View {
         let tally = Tally(playlist), held = playlist.heldIDs
         let newIDs = model.syncReports[playlist.id]?.newIDs ?? []
         let rows = playlist.entries.enumerated().filter { _, entry in
-            filter.includes(entry.state, isHeld: held.contains(entry.id)) && (search.isEmpty
+            filter.includes(entry, isHeld: held.contains(entry.id)) && (search.isEmpty
                 || "\(entry.track.title) \(entry.track.artist)".localizedStandardContains(search))
         }
         VStack(spacing: 0) {
@@ -73,7 +76,7 @@ struct PlaylistView: View {
     private func showsChecks(_ tally: Tally) -> Bool { model.settings.soulseek.enabled && tally.missing > 0 }
 
     private func canDownload(_ entry: TrackEntry, held: Set<String>) -> Bool {
-        entry.state == .missing && model.downloading[entry.id] == nil && !held.contains(entry.id)
+        entry.exclusion == nil && entry.state == .missing && model.downloads[entry.id]?.isFinished != false && !held.contains(entry.id)
     }
 
     private func check(for entry: TrackEntry) -> Binding<Bool> {
@@ -98,6 +101,13 @@ struct PlaylistView: View {
             .disabled(available.isEmpty)
             .help("Coche les morceaux manquants affichés")
             Spacer()
+            BlacklistMenu(playlist: playlist) {
+                model.blacklist(chosen, onlyIn: $0)
+                checked = []
+            }
+            .fixedSize()
+            .disabled(chosen.isEmpty)
+            .help("Ne plus télécharger les morceaux cochés")
             Button(chosen.isEmpty ? "Télécharger la sélection" : "Télécharger la sélection (\(chosen.count))",
                    systemImage: "arrow.down.circle") {
                 for entry in chosen { model.downloadTrack(entry, in: playlist.id) }
@@ -116,7 +126,7 @@ struct PlaylistView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(playlist.name).font(.title.bold()).lineLimit(2)
                     Text(summary(tally)).foregroundStyle(.secondary)
-                    ProgressView(value: Double(tally.done), total: Double(max(tally.total, 1)))
+                    ProgressView(value: Double(tally.done), total: Double(max(tally.wanted, 1)))
                         .accessibilityLabel("Morceaux rangés")
                     if let status = syncStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
                 }
@@ -142,7 +152,7 @@ struct PlaylistView: View {
             }
             ForEach(truncated, id: \.self) { notice($0) }
             Picker("Filtre", selection: $filter) {
-                ForEach(Filter.allCases.filter { $0 != .duplicates || playlist.isMaster }, id: \.self) { Text($0.label(tally)).tag($0) }
+                ForEach(Filter.allCases.filter { ($0 != .duplicates || playlist.isMaster) && ($0 != .excluded || tally.excluded > 0 || filter == .excluded) }, id: \.self) { Text($0.label(tally)).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -172,7 +182,8 @@ struct PlaylistView: View {
     }
 
     private func summary(_ tally: Tally) -> String {
-        var parts = ["\(tally.done) sur \(tally.total) rangés"]
+        var parts = ["\(tally.done) sur \(tally.wanted) rangés"]
+        if tally.excluded > 0 { parts.append("\(tally.excluded) écarté\(tally.excluded > 1 ? "s" : "")") }
         if tally.active > 0 { parts.append("\(tally.active) en attente") }
         if let curator = playlist.curator { parts.append("par \(curator)") }
         return parts.joined(separator: " · ")
@@ -248,11 +259,11 @@ private struct TrackRow: View {
                     .opacity(canCheck ? 1 : 0).disabled(!canCheck).accessibilityHidden(!canCheck)
             }
             Text("\(number)").monospacedDigit().foregroundStyle(.tertiary).frame(width: 30, alignment: .trailing)
-            Artwork(track: entry.track, size: 40)
+            Artwork(track: entry.track, size: 40).opacity(isExcluded ? 0.4 : 1)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(entry.track.title).lineLimit(1)
-                    if isNew {
+                    Text(entry.track.title).lineLimit(1).foregroundStyle(isExcluded ? .secondary : .primary)
+                    if isNew, !isExcluded {
                         Text("Nouveau").font(.caption2.bold()).foregroundStyle(.tint)
                             .padding(.horizontal, 6).padding(.vertical, 1).background(.tint.opacity(0.15), in: .capsule)
                     }
@@ -276,13 +287,40 @@ private struct TrackRow: View {
             return true
         } isTargeted: { isTargeted = $0 }
         .contextMenu {
+            if canAssign, model.settings.soulseek.enabled, !isHeld { Button("Recherche manuelle…") { openSearch() } }
             if canAssign { Button("Choisir le fichier…") { model.chooseFile(for: entry, in: playlist.id) } }
             if entry.state != .missing { Button("Afficher dans le Finder") { model.reveal(entry, in: playlist.id) } }
+            if entry.state.isFiled { Button("Refaire le fichier (format, tags, jaquette)") { model.rebuild(entry, in: playlist.id) } }
+            Divider()
+            switch entry.exclusion {
+            case .blacklisted, .blacklistedHere: Button("Retirer de la liste noire") { restore() }
+            case .elsewhere: Button("Ranger ici aussi") { restore() }
+            case nil: EmptyView()
+            }
+            if entry.exclusion != .blacklisted, entry.exclusion != .blacklistedHere {
+                BlacklistMenu(playlist: playlist) { model.blacklist([entry], onlyIn: $0) }
+            }
         }
     }
 
+    private func openSearch() { model.manualSearch = ManualSearch(entry: entry, playlistID: playlist.id) }
+
+    private func restore() {
+        switch entry.exclusion {
+        case .blacklisted: model.unblacklist(entry.track, alsoKnownAs: entry.songIDs)
+        case .blacklistedHere: model.unblacklist(entry.track, alsoKnownAs: entry.songIDs, onlyIn: playlist.id)
+        case .elsewhere: model.allowCopy(entry, in: playlist.id)
+        case nil: break
+        }
+    }
+
+    private var isRefused: Bool { entry.exclusion == .blacklisted || entry.exclusion == .blacklistedHere }
+
+    private var isExcluded: Bool { entry.exclusion != nil && !entry.state.isFiled }
+
     private var canAssign: Bool {
-        switch entry.state {
+        if entry.exclusion != nil { return false }
+        return switch entry.state {
         case .done, .processing: false
         default: true
         }
@@ -300,7 +338,17 @@ private struct TrackRow: View {
     }
 
     @ViewBuilder private var status: some View {
-        if isHeld, !entry.state.isFiled {
+        if isExcluded, let exclusion = entry.exclusion {
+            HStack(spacing: 8) {
+                switch exclusion {
+                case .blacklisted: Label("Liste noire", systemImage: "nosign").foregroundStyle(.secondary)
+                case .blacklistedHere: Label("Liste noire de cette playlist", systemImage: "nosign").foregroundStyle(.secondary)
+                case .elsewhere(let name): Label("Dans \(name)", systemImage: "square.on.square").foregroundStyle(.secondary).lineLimit(1)
+                }
+                Button(isRefused ? "Rétablir" : "Ranger ici aussi") { restore() }.controlSize(.small)
+            }
+            .font(.callout)
+        } else if isHeld, !entry.state.isFiled {
             Button("Doublon ?", systemImage: "square.on.square") { showDoubt() }
                 .controlSize(.small).help("En pause : dis d'abord si c'est un doublon")
         } else {
@@ -308,11 +356,19 @@ private struct TrackRow: View {
         }
     }
 
+    private var searchButton: some View {
+        Button("Recherche manuelle", systemImage: "magnifyingglass", action: openSearch)
+            .labelStyle(.iconOnly).buttonStyle(.borderless).help("Choisir soi-même un fichier sur Soulseek")
+    }
+
     @ViewBuilder private var stateView: some View {
         switch entry.state {
         case .missing:
-            if let progress = model.downloading[entry.id] {
-                DownloadStatusView(progress: progress) { model.cancelDownload(entry.id) }
+            if let item = model.downloads[entry.id] {
+                HStack(spacing: 6) {
+                    DownloadStatusView(item: item) { model.downloads.cancel(entry.id) } retry: { model.downloads.retry(entry.id) }
+                    if item.failure != nil { searchButton }
+                }
             } else if model.settings.soulseek.enabled {
                 HStack(spacing: 6) {
                     Text("Manquant").font(.callout).foregroundStyle(.tertiary)
@@ -321,6 +377,10 @@ private struct TrackRow: View {
                     }
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
                     .help("Télécharger via Soulseek")
+                    searchButton
+                    BlacklistMenu(playlist: playlist) { model.blacklist([entry], onlyIn: $0) }
+                        .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("Ne plus télécharger ce morceau")
                 }
             } else {
                 Text("Manquant").font(.callout).foregroundStyle(.tertiary)
@@ -352,27 +412,38 @@ private struct TrackRow: View {
 }
 
 private struct DownloadStatusView: View {
-    var progress: DownloadProgress
+    var item: DownloadItem
     var cancel: () -> Void
+    var retry: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            switch progress.status {
-            case .searching:
-                ProgressView().controlSize(.small)
-                Text("Recherche…").font(.callout).foregroundStyle(.orange)
-            case .downloading:
-                ProgressView().controlSize(.small)
-                Text("Téléchargement…").font(.callout).foregroundStyle(.blue)
-            case .waiting:
-                Image(systemName: "arrow.down.circle").foregroundStyle(.blue)
-                Text("En file d'attente").font(.callout).foregroundStyle(.secondary)
-            case .failed(let message):
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
-                Text(message).font(.callout).foregroundStyle(.red).lineLimit(1)
+            if item.phase == .downloading {
+                ProgressView(value: item.fraction).frame(width: 70)
+                Text(item.fraction, format: .percent.precision(.fractionLength(0))).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            } else {
+                Text(item.shortStatus).font(.callout).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(item.failure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                    .frame(maxWidth: 240, alignment: .trailing).help(item.shortStatus)
             }
-            Button("Annuler", systemImage: "xmark.circle") { cancel() }
+            if item.failure != nil {
+                Button("Réessayer", systemImage: "arrow.clockwise", action: retry).labelStyle(.iconOnly).buttonStyle(.borderless)
+            }
+            Button(item.isFinished ? "Fermer" : "Annuler", systemImage: "xmark.circle", action: cancel)
                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Refuse des morceaux partout, ou dans une seule playlist (dont l'identifiant est alors donné).
+private struct BlacklistMenu: View {
+    var playlist: Playlist
+    var refuse: (String?) -> Void
+
+    var body: some View {
+        Menu("Liste noire", systemImage: "nosign") {
+            Button("Dans toutes les playlists") { refuse(nil) }
+            Button("Seulement dans « \(playlist.name) »") { refuse(playlist.id) }
         }
     }
 }

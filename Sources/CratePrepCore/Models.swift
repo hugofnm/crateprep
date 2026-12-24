@@ -85,6 +85,10 @@ public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
     public var members: [String]?
     /// Dans une master playlist : les playlists qui contiennent ce morceau.
     public var sources: [String]?
+    /// Morceau écarté ; un fichier déjà rangé reste en place.
+    public var exclusion: Exclusion?
+    /// Voulu ici même s'il est aussi dans une autre playlist.
+    public var allowsCopy: Bool?
 
     /// Tous les identifiants qui désignent ce morceau.
     public var songIDs: Set<String> { Set([track.songID] + (members ?? [])) }
@@ -111,10 +115,19 @@ public struct Playlist: Codable, Identifiable, Sendable {
     public var doubts: [DuplicateDoubt]?
     public var decisions: [DuplicateDecision]?
     public var lastSync: Date?
+    /// Morceaux refusés dans cette playlist seulement.
+    public var blacklist: [Track]?
 
     public var isMaster: Bool { sources != nil }
     /// Morceaux mis en pause tant qu'un doute n'est pas levé.
-    public var heldIDs: Set<String> { Set((doubts ?? []).flatMap { [$0.first, $0.second] }) }
+    public var heldIDs: Set<String> { Set(openDoubts.flatMap { [$0.first, $0.second] }) }
+
+    /// Doutes encore utiles à trancher : si l'un des deux morceaux est écarté, il n'y a plus de doublon.
+    public var openDoubts: [DuplicateDoubt] {
+        guard let doubts, !doubts.isEmpty else { return [] }
+        let excluded = Set(entries.lazy.filter { $0.exclusion != nil && $0.state.progress < 5 }.map(\.id))
+        return doubts.filter { !excluded.contains($0.first) && !excluded.contains($0.second) }
+    }
 
     public init(id: String, url: URL?, name: String, curator: String?, announcedCount: Int?, entries: [TrackEntry]) {
         self.id = id
@@ -128,6 +141,7 @@ public struct Playlist: Codable, Identifiable, Sendable {
     /// Reprend l'avancement d'une version précédente de la même playlist.
     public mutating func inheritProgress(from old: Playlist) {
         destination = old.destination
+        blacklist = old.blacklist
         inheritProgress(from: old.entries)
     }
 
@@ -148,6 +162,8 @@ public struct Playlist: Codable, Identifiable, Sendable {
             guard let best = found.max(by: { old[$0].state.progress < old[$1].state.progress }) else { continue }
             used.formUnion(found)
             entries[index].state = old[best].state
+            entries[index].exclusion = old[best].exclusion
+            if found.contains(where: { old[$0].allowsCopy == true }) { entries[index].allowsCopy = true }
             entries[index].rejected = found.reduce(into: []) { $0.formUnion(old[$1].rejected) }
             if entries[index].track.genre == nil, old[best].track.songID == entries[index].track.songID {
                 entries[index].track = old[best].track

@@ -1,3 +1,4 @@
+import CratePrepCore
 import Foundation
 
 /// Gère le binaire slskd : téléchargement, configuration et cycle de vie du processus.
@@ -6,7 +7,6 @@ final class SlskdManager: @unchecked Sendable {
     let binaryURL: URL
     let configURL: URL
     let dataDir: URL
-    let incompleteDir: URL
     /// Sortie de slskd depuis son dernier démarrage.
     let logURL: URL
     let apiKey: String
@@ -14,6 +14,9 @@ final class SlskdManager: @unchecked Sendable {
 
     private var process: Process?
     private let session: URLSession
+
+    /// Appelé si slskd s'arrête sans qu'on le lui demande.
+    var onUnexpectedExit: (@Sendable () -> Void)?
 
     var isInstalled: Bool { FileManager.default.fileExists(atPath: binaryURL.path) }
     var isRunning: Bool { process?.isRunning == true }
@@ -23,9 +26,9 @@ final class SlskdManager: @unchecked Sendable {
         binaryURL = baseDir.appendingPathComponent("slskd")
         configURL = baseDir.appendingPathComponent("appsettings.yml")
         dataDir = baseDir.appendingPathComponent("data")
-        incompleteDir = baseDir.appendingPathComponent("incomplete")
         logURL = baseDir.appendingPathComponent("slskd.log")
-        port = 50300
+        // CRATEPREP_PORT évite de croiser une autre copie de l'app pendant un essai.
+        port = ProcessInfo.processInfo.environment["CRATEPREP_PORT"].flatMap { Int($0) } ?? 50300
         self.session = session
 
         let keyFile = baseDir.appendingPathComponent(".api_key")
@@ -128,12 +131,15 @@ final class SlskdManager: @unchecked Sendable {
 
     // slskd refuse de démarrer si une valeur est invalide (0 est interdit pour `slots` et `retention`).
     // Ne pas ajouter `retention.files.complete` : slskd effacerait des fichiers du dossier de téléchargement.
-    func writeConfig(username: String, password: String, downloadDir: String) throws {
+    func writeConfig(username: String, password: String, finishedDir: URL, incompleteDir: URL, sharedFolders: [String]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: incompleteDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: URL(fileURLWithPath: downloadDir), withIntermediateDirectories: true)
+        try fm.createDirectory(at: finishedDir, withIntermediateDirectories: true)
 
+        let shares = sharedFolders.isEmpty ? " []" : sharedFolders.map { "\n    - '\(Self.escapeYAML($0))'" }.joined()
+        // Pas de `no_share_scan` : sans analyse, l'index des partages n'existe pas et chaque recherche
+        // reçue du réseau écrit une erreur (des centaines de Mo de journal en quelques heures).
         let yaml = """
         soulseek:
           username: '\(Self.escapeYAML(username))'
@@ -141,15 +147,18 @@ final class SlskdManager: @unchecked Sendable {
           listen_port: \(port + 1)
           diagnostic_level: Warning
         directories:
-          downloads: '\(Self.escapeYAML(downloadDir))'
+          downloads: '\(Self.escapeYAML(finishedDir.path))'
           incomplete: '\(Self.escapeYAML(incompleteDir.path))'
         shares:
-          directories: []
-        flags:
-          no_share_scan: true
+          directories:\(shares)
+        logger:
+          disk: false
         transfers:
           upload:
             slots: 1
+          download:
+            retry:
+              attempts: 1
         web:
           port: \(port)
           https:
@@ -182,6 +191,8 @@ final class SlskdManager: @unchecked Sendable {
         let fm = FileManager.default
         try fm.createDirectory(at: baseDir.appendingPathComponent("wwwroot"), withIntermediateDirectories: true)
         try Data().write(to: logURL)
+        // Journaux d'anciennes versions, parfois énormes ; slskd écrit désormais dans `logURL`.
+        AudioScanner.sweep(dataDir.appendingPathComponent("logs"), olderThan: 0)
         let log = try FileHandle(forWritingTo: logURL)
         defer { try? log.close() }
 
@@ -198,12 +209,14 @@ final class SlskdManager: @unchecked Sendable {
         proc.standardOutput = log
         proc.standardError = log
         proc.qualityOfService = .utility
+        proc.terminationHandler = { [weak self] _ in self?.onUnexpectedExit?() }
         try proc.run()
         process = proc
     }
 
     func stop() {
         guard let proc = process, proc.isRunning else { process = nil; return }
+        proc.terminationHandler = nil
         proc.terminate()
         proc.waitUntilExit()
         process = nil
@@ -230,7 +243,7 @@ final class SlskdManager: @unchecked Sendable {
     }
 
     /// Dernier avertissement ou dernière erreur du log, sinon sa dernière ligne.
-    private func lastLogMessage() -> String? {
+    func lastLogMessage() -> String? {
         guard let log = try? String(contentsOf: logURL, encoding: .utf8) else { return nil }
         let lines = log.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }

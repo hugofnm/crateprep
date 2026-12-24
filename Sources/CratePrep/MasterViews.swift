@@ -116,7 +116,7 @@ struct DuplicatesView: View {
 
     var body: some View {
         let entries = Dictionary(playlist.entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let doubts = playlist.doubts ?? []
+        let doubts = playlist.openDoubts
         let merged = playlist.entries.filter { $0.members != nil }
         let decisions = playlist.decisions?.count ?? 0
         List {

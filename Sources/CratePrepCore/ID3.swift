@@ -47,8 +47,8 @@ enum ID3 {
     }
 
     /// Reprend les cadres existants (BPM, tonalité, points de repère…) et remplace ceux que l'app gère.
-    static func rebuild(existing: [UInt8], values: TagValues, padding: Int) -> [UInt8] {
-        let version = existing.count >= 10 && existing[3] == 4 ? 4 : 3
+    static func rebuild(existing: [UInt8], values: TagValues, padding: Int, newVersion: Int = 3) -> [UInt8] {
+        let version = parse(existing).isEmpty ? newVersion : existing[3] == 4 ? 4 : 3
         var frames = parse(existing)
         var replaced: Set<String> = []
         var added: [Frame] = []

@@ -45,20 +45,31 @@ public enum TagWriter {
             if id == audioID { hasAudio = true }
             if id.uppercased() == "ID3 " {
                 existing = Array(b[body])
-            } else if !["NAME", "AUTH"].contains(id), !(id == "LIST" && b.code(i + 8) == "INFO") {
+            } else if littleEndian, id == "fmt ", let simple = plainFormat(b[body]) {
+                out += .code("fmt ") + .le32(simple.count) + simple
+            } else if !["NAME", "AUTH", "FLLR"].contains(id), !(id == "LIST" && b.code(i + 8) == "INFO") {
                 out += b[i..<i + 4] + (littleEndian ? .le32(size) : .be32(size)) + b[body]
                 if size % 2 == 1 { out.append(0) }
             }
             i = body.upperBound + size % 2
         }
         guard hasAudio else { throw TagError.incomplete }
-        var tag = ID3.rebuild(existing: existing, values: values, padding: 0)
+        var tag = ID3.rebuild(existing: existing, values: values, padding: 0, newVersion: littleEndian ? 3 : 4)
         let size = tag.count
         if size % 2 == 1 { tag.append(0) }
         out += .code(littleEndian ? "id3 " : "ID3 ") + (littleEndian ? .le32(size) : .be32(size)) + tag
         guard out.count - 8 <= 0xFFFF_FFFF else { throw TagError.unsupported }
         out.replaceSubrange(4..<8, with: littleEndian ? [UInt8].le32(out.count - 8) : [UInt8].be32(out.count - 8))
         return out
+    }
+
+    /// Des platines refusent l'en-tête « extensible », inutile en mono ou stéréo : on le ramène à la forme courante.
+    private static func plainFormat(_ body: ArraySlice<UInt8>) -> [UInt8]? {
+        let b = Array(body)
+        guard b.count >= 40, b[0] == 0xFE, b[1] == 0xFF, b[2] <= 2, b[3] == 0, b[24] == 1, b[25] == 0 else { return nil }
+        // Moins de bits utiles que la taille des échantillons : l'en-tête complet reste nécessaire.
+        guard b[14] == b[18], b[15] == b[19] else { return nil }
+        return [1, 0] + b[2..<16]
     }
 
     // MARK: - FLAC

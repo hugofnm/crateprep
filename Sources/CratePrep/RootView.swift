@@ -17,6 +17,12 @@ struct RootView: View {
             } else {
                 NavigationSplitView {
                     List(selection: $model.selection) {
+                        if model.settings.soulseek.enabled {
+                            Label("Téléchargements", systemImage: "arrow.down.circle")
+                                .badge(model.downloads.activeCount)
+                                .tag(DownloadsView.selectionID)
+                        }
+                        Label("Liste noire", systemImage: "nosign").badge(model.blacklist.count + model.playlists.reduce(0) { $0 + ($1.blacklist?.count ?? 0) }).tag(BlacklistView.selectionID)
                         let masters = model.playlists.filter(\.isMaster), singles = model.playlists.filter { !$0.isMaster }
                         if !masters.isEmpty { Section("Master playlists") { rows(masters) } }
                         if !singles.isEmpty { Section("Playlists") { rows(singles) } }
@@ -35,7 +41,11 @@ struct RootView: View {
                             }
                     }
                 } detail: {
-                    if let playlist = model.playlist(model.selection) {
+                    if model.selection == DownloadsView.selectionID {
+                        DownloadsView()
+                    } else if model.selection == BlacklistView.selectionID {
+                        BlacklistView()
+                    } else if let playlist = model.playlist(model.selection) {
                         PlaylistView(playlist: playlist).id(playlist.id)
                     } else {
                         ContentUnavailableView("Choisis une playlist", systemImage: "music.note.list")
@@ -44,6 +54,7 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $showsMaster) { SourcesSheet() }
+        .sheet(item: $model.manualSearch) { SearchSheet(search: $0) }
         .alert("Renommer la master playlist", isPresented: Binding(get: { toRename != nil }, set: { if !$0 { toRename = nil } }), presenting: toRename) { playlist in
             TextField("Nom", text: $newName)
             Button("Renommer") { model.rename(playlist.id, to: newName) }
@@ -139,7 +150,7 @@ private struct SidebarRow: View {
             Artwork(track: playlist.entries.first?.track, size: 34)
             VStack(alignment: .leading, spacing: 2) {
                 Text(playlist.name).lineLimit(1)
-                Text("\(tally.done) sur \(tally.total)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text("\(tally.done) sur \(tally.wanted)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         }
         .padding(.vertical, 3)
@@ -167,11 +178,15 @@ struct Tally {
     var total = 0, done = 0, active = 0, review = 0, missing = 0
     /// Morceaux en pause à cause d'un doublon possible.
     var doubts = 0
+    /// Liste noire, ou déjà dans une autre playlist.
+    var excluded = 0
+    var wanted: Int { total - excluded }
 
     init(_ playlist: Playlist) {
         let held = playlist.heldIDs
         for entry in playlist.entries {
             total += 1
+            if entry.exclusion != nil, !entry.state.isFiled { excluded += 1; continue }
             if held.contains(entry.id), !entry.state.isFiled { doubts += 1; continue }
             switch entry.state {
             case .done: done += 1

@@ -2,6 +2,34 @@ import CratePrepCore
 import SwiftUI
 
 struct SettingsView: View {
+    var body: some View {
+        TabView {
+            Tab("Fichiers", systemImage: "folder") { FilesSettings() }
+            Tab("Soulseek", systemImage: "person.crop.circle") { AccountSettings() }
+            Tab("Qualité", systemImage: "waveform") { QualitySettings() }
+            Tab("Téléchargements", systemImage: "arrow.down.circle") { DownloadSettings() }
+        }
+        .formStyle(.grouped)
+        .frame(width: 560)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private func short(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
+
+@MainActor private func pick(_ message: String) -> String? {
+    let panel = AppModel.folderPanel(message: message)
+    return panel.runModal() == .OK ? panel.url?.standardizedFileURL.path : nil
+}
+
+private struct FolderPath: View {
+    var path: String
+    var body: some View {
+        Text(short(path)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(path)
+    }
+}
+
+private struct FilesSettings: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -10,13 +38,14 @@ struct SettingsView: View {
             Section {
                 LabeledContent("Dossier surveillé") {
                     HStack {
-                        Text(short(model.settings.inbox)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        FolderPath(path: model.settings.inbox)
                         Button("Modifier…") {
                             if let path = pick("Quel dossier surveiller ?") { model.settings.inbox = path }
                         }
                     }
                 }
                 Toggle("Mettre l'original à la corbeille une fois rangé", isOn: $model.settings.trashOriginals)
+                Toggle("Ranger une seule fois un morceau commun à plusieurs playlists", isOn: $model.settings.avoidsCopies)
             } header: {
                 Text("Récupération")
             } footer: {
@@ -39,59 +68,183 @@ struct SettingsView: View {
             } footer: {
                 Text("Ces fichiers sont copiés vers la clé, les originaux ne bougent pas.")
             }
-            SoulseekSettingsSection()
         }
-        .formStyle(.grouped)
-        .frame(width: 520)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func short(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
-
-    private func pick(_ message: String) -> String? {
-        let panel = AppModel.folderPanel(message: message)
-        return panel.runModal() == .OK ? panel.url?.standardizedFileURL.path : nil
     }
 }
 
-private struct SoulseekSettingsSection: View {
+private struct AccountSettings: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
-        Section {
-            Toggle("Activer Soulseek", isOn: $model.settings.soulseek.enabled)
-                .onChange(of: model.settings.soulseek.enabled) { _, on in
-                    if on { Task { await model.startSlskd() } } else { model.stopSlskd() }
+        Form {
+            Section {
+                Toggle("Activer Soulseek", isOn: $model.settings.soulseek.enabled)
+                    .onChange(of: model.settings.soulseek.enabled) { _, on in
+                        if on { Task { await model.startSlskd() } } else { model.stopSlskd() }
+                    }
+                if model.settings.soulseek.enabled {
+                    LabeledContent("Identifiant") {
+                        TextField("Nom d'utilisateur Soulseek", text: $model.settings.soulseek.username)
+                            .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 220)
+                    }
+                    LabeledContent("Mot de passe") {
+                        SecureField("Mot de passe Soulseek", text: $model.settings.soulseek.password)
+                            .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 220)
+                    }
+                    SlskdStatusRow()
                 }
+            } header: {
+                Text("Compte")
+            } footer: {
+                Text("Télécharge les morceaux manquants via le réseau Soulseek. Crée un compte sur [slsknet.org](https://www.slsknet.org/news/node/1) si tu n'en as pas.")
+            }
             if model.settings.soulseek.enabled {
-                LabeledContent("Identifiant") {
-                    TextField("Nom d'utilisateur Soulseek", text: $model.settings.soulseek.username)
-                        .textFieldStyle(.roundedBorder).frame(width: 220)
+                Section {
+                    Toggle("Partager un dossier tampon", isOn: $model.settings.soulseek.sharesBuffer)
+                    if model.settings.soulseek.sharesBuffer {
+                        LabeledContent("Dossier tampon") {
+                            HStack {
+                                FolderPath(path: model.settings.soulseek.bufferFolder)
+                                Button("Afficher") { NSWorkspace.shared.open(URL(fileURLWithPath: model.settings.soulseek.bufferFolder)) }
+                                Button("Modifier…") {
+                                    if let path = pick("Quel dossier tampon rendre public sur Soulseek ?") { model.settings.soulseek.bufferFolder = path }
+                                }
+                            }
+                        }
+                        Stepper(value: $model.settings.soulseek.bufferCount, in: 5...200, step: 5) {
+                            LabeledContent("Fichiers au minimum", value: "\(model.settings.soulseek.bufferCount)")
+                        }
+                    }
+                } header: {
+                    Text("Dossier tampon")
+                } footer: {
+                    Text("Certains utilisateurs n'envoient rien à qui partage trop peu de fichiers. CratePrep complète ce dossier avec des clics de métronome ; tu peux y ajouter ce que tu veux, tout son contenu est public.")
                 }
-                LabeledContent("Mot de passe") {
-                    SecureField("Mot de passe Soulseek", text: $model.settings.soulseek.password)
-                        .textFieldStyle(.roundedBorder).frame(width: 220)
+                Section {
+                    LabeledContent("Dossier personnel") {
+                        HStack {
+                            if let path = model.settings.soulseek.sharedFolder {
+                                FolderPath(path: path)
+                                Button("Ne plus partager") { model.settings.soulseek.sharedFolder = nil }
+                            } else {
+                                Text("Aucun").foregroundStyle(.secondary)
+                            }
+                            Button("Choisir…") {
+                                if let path = pick("Quel dossier rendre public sur Soulseek ?") { model.settings.soulseek.sharedFolder = path }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Partage supplémentaire")
+                } footer: {
+                    Text("Facultatif. Tout le contenu du dossier choisi devient visible et téléchargeable par n'importe qui sur Soulseek : n'y mets que ce que tu as le droit de diffuser.")
                 }
-                SlskdStatusRow()
+            }
+        }
+    }
+}
+
+private struct QualitySettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
                 LabeledContent("Formats préférés") {
                     FormatPreferenceView(formats: $model.settings.soulseek.preferredFormats)
                 }
-                LabeledContent("Débit minimum (lossy)") {
-                    Picker("", selection: $model.settings.soulseek.minBitrate) {
-                        Text("128 kbps").tag(128)
-                        Text("192 kbps").tag(192)
-                        Text("256 kbps").tag(256)
-                        Text("320 kbps").tag(320)
-                    }
-                    .labelsHidden().frame(width: 120)
+                Picker("Débit minimum (MP3 et AAC)", selection: $model.settings.soulseek.minBitrate) {
+                    ForEach([128, 192, 256, 320], id: \.self) { Text("\($0) kbps").tag($0) }
+                }
+                Toggle("Éviter les faux « sans perte »", isOn: $model.settings.soulseek.rejectsFakes)
+                    .help("Repère les MP3 réenregistrés en FLAC, AIFF ou WAV, et essaie un autre utilisateur")
+            } header: {
+                Text("Recherche")
+            } footer: {
+                Text("Le premier format de la liste est choisi en priorité.")
+            }
+            Section {
+                Toggle("Convertir si le format est introuvable", isOn: $model.settings.soulseek.convertsFormats)
+                Picker("AIFF, WAV et FLAC", selection: $model.settings.soulseek.losslessQuality) {
+                    Text("16 bits, 48 kHz maximum").tag(LosslessQuality.compatible)
+                    Text("24 bits, 48 kHz maximum").tag(LosslessQuality.high)
+                    Text("Qualité d'origine").tag(LosslessQuality.original)
+                }
+                Picker("MP3 et AAC créés", selection: $model.settings.soulseek.conversionBitrate) {
+                    ForEach([192, 256, 320], id: \.self) { Text("\($0) kbps").tag($0) }
+                }
+            } header: {
+                Text("Conversion")
+            } footer: {
+                Text("\(advice) FLAC, WAV et AIFF se convertissent entre eux, MP3 et AAC entre eux.\(AudioConverter.mp3Encoder == nil ? " Pour créer des MP3, installe lame : brew install lame." : "")")
+            }
+        }
+    }
+
+    private var advice: String {
+        switch model.settings.soulseek.losslessQuality {
+        case .compatible: "Lisible sur toutes les platines, environ 10 Mo par minute en AIFF ou WAV."
+        case .high: "Environ 16 Mo par minute en AIFF ou WAV."
+        case .original: "Jusqu'à 35 Mo par minute, et certaines platines ne lisent pas au-delà de 48 kHz."
+        }
+    }
+}
+
+private struct DownloadSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Stepper(value: $model.settings.soulseek.maxSearches, in: 1...10) {
+                    LabeledContent("Recherches en même temps", value: "\(model.settings.soulseek.maxSearches)")
+                }
+                Stepper(value: $model.settings.soulseek.maxDownloads, in: 1...10) {
+                    LabeledContent("Téléchargements en même temps", value: "\(model.settings.soulseek.maxDownloads)")
+                }
+                Stepper(value: $model.settings.soulseek.cooldown, in: 0...60) {
+                    LabeledContent("Pause entre deux lancements", value: "\(model.settings.soulseek.cooldown) s")
+                }
+            } header: {
+                Text("Limites")
+            } footer: {
+                Text("La pause s'applique aux recherches et aux téléchargements, chacun de son côté.")
+            }
+            Section {
+                Stepper(value: $model.settings.soulseek.queueTimeout, in: 1...60) {
+                    LabeledContent("Attente maximum chez un utilisateur", value: "\(model.settings.soulseek.queueTimeout) min")
+                }
+                Stepper(value: $model.settings.soulseek.maxSources, in: 1...20) {
+                    LabeledContent("Utilisateurs essayés par morceau", value: "\(model.settings.soulseek.maxSources)")
                 }
                 Toggle("Télécharger automatiquement les manquants", isOn: $model.settings.soulseek.autoDownload)
+            } header: {
+                Text("Essais")
+            } footer: {
+                Text("Si un utilisateur refuse ou ne répond pas, le suivant est essayé.")
             }
-        } header: {
-            Text("Soulseek")
-        } footer: {
-            Text("Télécharge les morceaux manquants via le réseau Soulseek. Crée un compte sur [slsknet.org](https://www.slsknet.org/news/node/1) si tu n'en as pas.")
+            Section {
+                LabeledContent("Dossier") {
+                    HStack {
+                        FolderPath(path: model.settings.soulseek.cacheFolder)
+                        Button("Afficher") {
+                            let folder = URL(fileURLWithPath: model.settings.soulseek.cacheFolder)
+                            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(folder)
+                        }
+                        Button("Modifier…") {
+                            if let path = pick("Où garder les téléchargements avant leur rangement ?") { model.settings.soulseek.cacheFolder = path }
+                        }
+                    }
+                }
+            } header: {
+                Text("Cache")
+            } footer: {
+                Text("Les téléchargements y restent jusqu'à leur rangement sur la clé, puis partent à la corbeille. Changer de dossier relance ce qui est en cours.")
+            }
         }
     }
 }

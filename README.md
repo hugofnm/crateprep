@@ -23,10 +23,25 @@ L'app est créée dans `build/CratePrep.app`, à glisser dans Applications.
 - **Rien ne bouge avant d'avoir choisi le dossier de la playlist.** Ensuite, les correspondances sûres sont rangées automatiquement.
 - Une durée, une version ou un artiste différent place le morceau dans **À vérifier**. On peut aussi glisser un fichier directement sur une ligne.
 - Les fichiers du dossier surveillé sont mis à la corbeille après relecture de la copie (désactivable dans les réglages). Ceux qui viennent d'ailleurs sont seulement copiés.
+- **Liste noire** : un morceau qu'on y met n'est plus téléchargé ni rangé, dans aucune playlist, même s'il vient d'un autre service. On peut aussi le refuser dans une seule playlist. Un fichier déjà sur la clé y reste.
+- Un morceau commun à plusieurs playlists n'est rangé que dans l'une d'elles (désactivable dans les réglages). **Ranger ici aussi** fait une exception.
 - Si la clé est débranchée, les morceaux attendent son retour.
-- Formats : MP3, FLAC, M4A (AAC et ALAC), AIFF et WAV. L'app ne convertit pas : certaines platines ne lisent pas le FLAC.
+- Formats : MP3, FLAC, M4A (AAC et ALAC), AIFF et WAV. Tes propres fichiers ne sont jamais convertis : certaines platines ne lisent pas le FLAC.
 - **Spotify** ne montre publiquement que les 100 premiers titres d'une playlist. L'app prévient quand il en manque.
 - Les morceaux manquants peuvent être cherchés sur Soulseek, à activer dans les réglages.
+
+## Soulseek
+
+- **Téléchargements**, dans la barre latérale, montre l'avancement, la vitesse et un journal des échecs.
+- Les réglages limitent les recherches et téléchargements simultanés, avec une pause entre deux lancements. Si un utilisateur refuse ou ne répond pas, le suivant est essayé.
+- Si personne n'a le format préféré, un équivalent est téléchargé puis converti : FLAC, WAV et AIFF entre eux, MP3 et AAC entre eux. Créer un MP3 demande `lame` ou `ffmpeg` (`brew install lame`).
+- Un fichier dont le nom annonce une autre version (remix, live, instrumental…) n'est jamais pris automatiquement. La recherche manuelle le montre quand même.
+- **Faux « sans perte »** : un MP3 réenregistré en FLAC, AIFF ou WAV se reconnaît à ses aigus coupés net. Un autre utilisateur est alors essayé ; si personne n'a mieux, le fichier passe dans **À vérifier**. Un AAC à 256 kbps, lui, est indétectable.
+- La file de téléchargement est gardée quand on quitte l'app.
+- Les téléchargements sans perte sont ramenés à 16 bits et 48 kHz au plus, lisibles sur toutes les platines. Les réglages permettent de garder 24 bits ou la qualité d'origine.
+- **Recherche manuelle** (la loupe) montre tous les fichiers trouvés, avec ce qui cloche pour chacun. Celui que tu choisis est rangé sans autre question.
+- Les fichiers arrivent dans un dossier cache, puis sont rangés et effacés du Mac. Les restes de téléchargements ratés ou refusés sont effacés aussi.
+- Beaucoup d'utilisateurs n'envoient rien à qui ne partage rien. CratePrep partage donc un **dossier tampon**, rempli de clics de métronome générés sur place. Tout ce qu'on y ajoute est public ; on peut le désactiver.
 
 ## Master playlists
 

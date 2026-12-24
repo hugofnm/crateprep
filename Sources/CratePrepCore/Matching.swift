@@ -208,11 +208,7 @@ public struct TrackMatcher: Sendable {
 
     /// Associe chaque fichier à un morceau au plus, en commençant par les paires les plus sûres.
     public func match(_ entries: [(key: String, entry: TrackEntry)], with candidates: [AudioCandidate]) -> [Match] {
-        let targets = entries.map { key, entry in
-            Target(key: key, track: entry.track, rejected: entry.rejected, title: ParsedTitle(entry.track.title),
-                   artists: Self.artists(entry.track.artist), fullArtist: Self.artistKey(entry.track.artist),
-                   words: Set(TitleWords.words("\(entry.track.title) \(entry.track.artist)")))
-        }
+        let targets = entries.map { Self.target(key: $0.key, $0.entry) }
         var pairs: [Match] = []
         for candidate in candidates {
             let file = Self.file(candidate)
@@ -232,6 +228,41 @@ public struct TrackMatcher: Sendable {
             if pair.candidate.origin == .inbox { usedInbox.insert(pair.candidate.path) }
             return true
         }
+    }
+
+    /// Compare un seul morceau à beaucoup de fichiers ; `nil` quand le titre ou l'artiste ne correspond pas.
+    func verdicts(for track: Track, _ candidates: [AudioCandidate]) -> [MatchVerdict?] {
+        let target = Self.target(key: "", TrackEntry(id: "", track: track))
+        return candidates.map { Self.evaluate(target, Self.file($0))?.verdict }
+    }
+
+    enum NameProblem { case title, version }
+
+    /// Lit un nom de fichier de façon plus souple que `match` : les mots du titre suffisent, dans n'importe quel ordre.
+    /// Une autre version, elle, est toujours signalée.
+    func problems(for track: Track, names: [String]) -> [NameProblem?] {
+        let title = ParsedTitle(track.title), words = Set(TitleWords.words("\(track.title) \(track.artist)"))
+        // « Ni**as » s'écrit de bien des façons.
+        let clear = track.title.split(separator: " ").filter { !$0.contains("*") }.joined(separator: " ")
+        let plain = ParsedTitle(clear).forms[0].tokens, telling = plain.subtracting(TitleWords.neutral)
+        let wanted = telling.isEmpty ? plain : telling
+        return names.map { name in
+            let stem = (name as NSString).deletingPathExtension.replacingOccurrences(of: "_", with: " ")
+            let found = Set(TitleWords.words(stem)), glued = found.joined(separator: " ")
+            let versions = TitleWords.versions.intersection(found).union(ParsedTitle(stem).versions)
+            if !versions.isSubset(of: words) || !title.versions.isSubset(of: found) { return .version }
+            let present = wanted.filter { found.contains($0) || ($0.count > 3 && glued.contains($0)) }.count
+            if Double(present) >= Double(wanted.count) * 0.75 { return nil }
+            // Titre collé ou mal orthographié.
+            let compact = TextNormalizer.normalize(stem).filter { $0 != " " }
+            return title.forms.contains { $0.compact.count > 3 && compact.contains($0.compact) } ? nil : .title
+        }
+    }
+
+    private static func target(key: String, _ entry: TrackEntry) -> Target {
+        Target(key: key, track: entry.track, rejected: entry.rejected, title: ParsedTitle(entry.track.title),
+               artists: artists(entry.track.artist), fullArtist: artistKey(entry.track.artist),
+               words: Set(TitleWords.words("\(entry.track.title) \(entry.track.artist)")))
     }
 
     private static func evaluate(_ target: Target, _ file: File) -> Match? {
@@ -318,7 +349,7 @@ public struct TrackMatcher: Sendable {
         // « Titre (1) » : doublon créé par le navigateur.
         stem = stem.replacingOccurrences(of: "\\s?\\(\\d\\)$", with: "", options: .regularExpression)
         var stems = [stem]
-        if let range = stem.range(of: "^\\s*\\d{1,3}\\s*[-_.)\\s]\\s*", options: .regularExpression), range.upperBound < stem.endIndex {
+        if let range = stem.range(of: "^\\s*(\\d{1,2}-)?\\d{1,4}\\s*[-_.)\\s]\\s*", options: .regularExpression), range.upperBound < stem.endIndex {
             stems.append(String(stem[range.upperBound...]))
         }
         var readings: [Reading] = []

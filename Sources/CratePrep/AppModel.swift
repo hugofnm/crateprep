@@ -6,12 +6,34 @@ struct AppSettings: Codable, Equatable {
     var inbox = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads").path
     var libraryFolders = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music").path]
     var trashOriginals = true
+    /// Un morceau commun à plusieurs playlists n'est rangé qu'une fois.
+    var avoidsCopies = true
     var soulseek = SoulseekSettings()
+
+    init() {}
+
+    /// Un réglage absent d'une ancienne sauvegarde prend sa valeur par défaut, au lieu de rendre tout le fichier illisible.
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        inbox = try box.decodeIfPresent(String.self, forKey: .inbox) ?? inbox
+        libraryFolders = try box.decodeIfPresent([String].self, forKey: .libraryFolders) ?? libraryFolders
+        trashOriginals = try box.decodeIfPresent(Bool.self, forKey: .trashOriginals) ?? trashOriginals
+        avoidsCopies = try box.decodeIfPresent(Bool.self, forKey: .avoidsCopies) ?? avoidsCopies
+        soulseek = try box.decodeIfPresent(SoulseekSettings.self, forKey: .soulseek) ?? soulseek
+    }
 }
 
 private struct SavedState: Codable {
     var playlists: [Playlist] = []
     var settings = AppSettings()
+    var blacklist: [Track]?
+}
+
+/// Morceau pour lequel la fenêtre de recherche est ouverte.
+struct ManualSearch: Identifiable {
+    var entry: TrackEntry
+    var playlistID: String
+    var id: String { "\(playlistID)\n\(entry.id)" }
 }
 
 struct ExternalVolume: Identifiable, Hashable {
@@ -23,6 +45,9 @@ struct ExternalVolume: Identifiable, Hashable {
 @MainActor @Observable
 final class AppModel {
     private(set) var playlists: [Playlist] = []
+    /// Morceaux à ne jamais télécharger ni ranger, quelle que soit la playlist.
+    private(set) var blacklist: [Track] = []
+    var manualSearch: ManualSearch?
     private(set) var volumes: [ExternalVolume] = []
     private(set) var isScanning = false
     private(set) var isImporting = false
@@ -35,17 +60,22 @@ final class AppModel {
             guard settings != oldValue, !isLoading else { return }
             save()
             if settings.inbox != oldValue.inbox { watchInbox() }
-            if settings.soulseek.username != oldValue.soulseek.username
-                || settings.soulseek.password != oldValue.soulseek.password
-                || settings.inbox != oldValue.inbox {
+            let new = settings.soulseek, old = oldValue.soulseek
+            downloads.settings = new
+            if new.username != old.username || new.password != old.password
+                || new.cacheFolder != old.cacheFolder || new.sharedFolder != old.sharedFolder
+                || new.sharesBuffer != old.sharesBuffer || new.bufferFolder != old.bufferFolder || new.bufferCount != old.bufferCount {
                 scheduleSlskdRestart()
             }
-            requestScan(library: true)
+            var others = settings
+            others.soulseek = old
+            if others != oldValue || new.cacheFolder != old.cacheFolder { requestScan(library: true) }
+            if new.autoDownload, !old.autoDownload { downloadMissing() }
         }
     }
 
-    /// Morceaux en cours de téléchargement via Soulseek (clé = entry ID).
-    private(set) var downloading: [String: DownloadProgress] = [:]
+    let log: ActivityLog
+    let downloads: DownloadCenter
     private(set) var slskdStatus = SlskdStatus.stopped
     private(set) var slskdInstalling = false
 
@@ -56,7 +86,6 @@ final class AppModel {
     /// Change à chaque fusion appliquée, pour repérer celles calculées sur des données dépassées.
     @ObservationIgnored private var mergeRevision = 0
     @ObservationIgnored private let client = PlaylistClient()
-    @ObservationIgnored private let slskd = SlskdClient()
     @ObservationIgnored private let index = AudioIndex()
     @ObservationIgnored private let filer = Filer()
     @ObservationIgnored private var watcher: FolderWatcher?
@@ -65,8 +94,15 @@ final class AppModel {
     @ObservationIgnored private var wantsLibraryScan = false
     @ObservationIgnored private let stateFile: URL
     @ObservationIgnored private var slskdRestart: Task<Void, Never>?
-    @ObservationIgnored private var activeSearches: [String: String] = [:]
-    @ObservationIgnored private(set) var slskdManager: SlskdManager!
+    /// Fichiers téléchargés pour un morceau précis, en attente d'analyse (clé = entry ID).
+    @ObservationIgnored private var delivered: [String: (path: String, date: Date)] = [:]
+    /// Fichiers déjà rangés à refaire.
+    @ObservationIgnored private var rebuilding: Set<String> = []
+    @ObservationIgnored private var exclusionFinder = ExclusionFinder()
+    @ObservationIgnored private var sweepScheduled = false
+    /// Manquants déjà demandés automatiquement : un échec n'est pas relancé en boucle.
+    @ObservationIgnored private var autoRequested: Set<String> = []
+    @ObservationIgnored let slskdManager: SlskdManager
 
     init() {
         // CRATEPREP_DATA permet d'essayer l'app sans toucher aux vraies données.
@@ -75,12 +111,28 @@ final class AppModel {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         stateFile = folder.appendingPathComponent("state.json")
         slskdManager = SlskdManager(appSupport: folder)
+        log = ActivityLog(folder: folder)
+        downloads = DownloadCenter(connection: SlskdConnection(host: slskdManager.hostURL, apiKey: slskdManager.apiKey), log: log, folder: folder)
         load()
+        downloads.settings = settings.soulseek
+        downloads.onFinish = { [weak self] item, file, doubt in
+            self?.receive(file.resolvingSymlinksInPath().path, for: item, doubt: doubt)
+        }
+        let wanted = Set(playlists.flatMap(\.openEntries).filter { $0.state == .missing }.map(\.id))
+        downloads.restore { wanted.contains($0) }
         selection = playlists.first?.id
         refreshVolumes()
         watchInbox()
         if settings.soulseek.enabled { Task { await startSlskd() } }
-        let manager = slskdManager!
+        let manager = slskdManager
+        manager.onUnexpectedExit = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.slskdStatus == .running else { return }
+                self.downloads.engineStopped()
+                self.slskdStatus = .error("slskd s'est arrêté. \(self.slskdManager.lastLogMessage() ?? "")")
+                self.log.error("slskd s'est arrêté tout seul")
+            }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             manager.stop()
         }
@@ -272,6 +324,7 @@ final class AppModel {
             var progress = merged.entries
             for playlist in playlists where absorbed.contains(playlist.id) {
                 progress += Self.relocate(playlist.entries, from: playlist.destination, to: merged.destination)
+                if let refused = playlist.blacklist { merged.blacklist = (merged.blacklist ?? []) + refused }
             }
             merged.sources = sources
             merged.decisions = decisions
@@ -339,6 +392,68 @@ final class AppModel {
         return panel
     }
 
+    // MARK: - Morceaux écartés
+
+    /// `playlistID` limite le refus à une playlist ; sans lui, il vaut partout.
+    func blacklist(_ entries: [TrackEntry], onlyIn playlistID: String? = nil) {
+        editBlacklist(of: playlistID) { list in
+            for entry in entries where !list.contains(where: { $0.songID == entry.track.songID }) { list.append(entry.track) }
+        }
+        let place = playlist(playlistID).map { " de \($0.name)" } ?? ""
+        for entry in entries { log.info("Liste noire\(place) : \(entry.track.artist) – \(entry.track.title)") }
+        exclusionsChanged()
+    }
+
+    /// Retire aussi les versions identiques venues d'un autre service.
+    func unblacklist(_ track: Track, alsoKnownAs songIDs: Set<String> = [], onlyIn playlistID: String? = nil) {
+        let item = ComparableTrack(track)
+        editBlacklist(of: playlistID) { list in
+            list.removeAll { $0.songID == track.songID || songIDs.contains($0.songID) || ComparableTrack($0).compare(to: item) == .same }
+        }
+        exclusionsChanged()
+    }
+
+    private func editBlacklist(of playlistID: String?, _ change: (inout [Track]) -> Void) {
+        guard let playlistID else { return change(&blacklist) }
+        guard let p = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
+        var list = playlists[p].blacklist ?? []
+        change(&list)
+        playlists[p].blacklist = list.isEmpty ? nil : list
+    }
+
+    /// Range le morceau dans cette playlist même s'il est déjà dans une autre.
+    func allowCopy(_ entry: TrackEntry, in id: String) {
+        update(id, entry.id) { $0.allowsCopy = true }
+        exclusionsChanged()
+    }
+
+    private func exclusionsChanged() {
+        applyExclusions()
+        save()
+        requestScan(library: true)
+    }
+
+    private func applyExclusions() {
+        let result = exclusionFinder.exclusions(in: playlists, blacklist: blacklist, avoidsCopies: settings.avoidsCopies)
+        for p in playlists.indices {
+            for e in playlists[p].entries.indices where playlists[p].entries[e].exclusion != result[p][e] {
+                playlists[p].entries[e].exclusion = result[p][e]
+                guard result[p][e] != nil else { continue }
+                switch playlists[p].entries[e].state {
+                case .missing, .processing, .done: break
+                // Le fichier trouvé redevient disponible pour une autre playlist.
+                case .review, .ready, .failed: playlists[p].entries[e].state = .missing
+                }
+                let id = playlists[p].entries[e].id
+                // Un téléchargement déjà lancé peut encore servir à une autre playlist.
+                let isWanted = playlists.indices.contains { q in
+                    playlists[q].entries.indices.contains { result[q][$0] == nil && playlists[q].entries[$0].id == id }
+                }
+                if !isWanted, downloads[id] != nil { downloads.cancel(id) }
+            }
+        }
+    }
+
     // MARK: - Actions sur un morceau
 
     func accept(_ entry: TrackEntry, in id: String) {
@@ -365,11 +480,21 @@ final class AppModel {
         startWorker()
     }
 
+    /// Refait un fichier rangé : format, tags et jaquette.
+    func rebuild(_ entry: TrackEntry, in id: String) {
+        guard case .done(let name) = entry.state, let folder = playlist(id)?.destination?.resolve() else { return }
+        rebuilding.insert(entry.id)
+        update(id, entry.id) { $0.state = .ready(path: folder.appendingPathComponent(name).path, origin: .library) }
+        save()
+        startWorker()
+    }
+
     func assign(_ url: URL, to entry: TrackEntry, in id: String) {
         guard AudioFormat.knownExtensions.contains(url.pathExtension.lowercased()) else {
             alert = "« \(url.lastPathComponent) » n'est pas un fichier audio pris en charge (MP3, FLAC, M4A, AIFF ou WAV)."
             return
         }
+        guard entry.exclusion == nil else { return }
         switch entry.state {
         case .done, .processing: return
         default: break
@@ -437,24 +562,89 @@ final class AppModel {
         if library { await findAlreadyFiled() }
 
         let destinations = playlists.compactMap { $0.destination?.resolve()?.standardizedFileURL.path }
-        let inbox = inboxURL, libraries = libraryURLs
+        let inbox = inboxURL, cache = cacheURL, libraries = libraryURLs
         let nested = libraries.filter { $0.path.hasPrefix(inbox.path + "/") }
         inboxUnreadable = (try? FileManager.default.contentsOfDirectory(atPath: inbox.path)) == nil
-        let incoming = await index.candidates(in: [inbox], origin: .inbox, excluding: destinations + nested.map(\.path), settled: 4)
+        let incoming = await index.candidates(in: [inbox, cache], origin: .inbox,
+                                               excluding: destinations + nested.map(\.path) + [settings.soulseek.incompleteFolder.path, doubtfulURL.path], settled: 4)
         var candidates = incoming.ready
         if library {
             // Un dossier de la bibliothèque placé dans le dossier surveillé garde ses originaux.
-            candidates += await index.candidates(in: nested, origin: .library, excluding: destinations).ready
+            candidates += await index.candidates(in: nested, origin: .library, excluding: destinations + [cache.path]).ready
             candidates += await index.candidates(in: libraries.filter { !nested.contains($0) }, origin: .library,
-                                                 excluding: destinations + [inbox.path]).ready
+                                                 excluding: destinations + [inbox.path, cache.path]).ready
         }
         await match(candidates)
+        adoptDeliveries()
         moveBlockedClaims()
+        sweepCache()
         save()
         if incoming.pending {
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(5))
                 self?.requestScan(library: false)
+            }
+        }
+        if settings.soulseek.autoDownload { downloadMissing() }
+    }
+
+    /// Un fichier choisi à la main est rangé sans autre question ; les autres passent par la reconnaissance.
+    /// Un faux « sans perte » demande toujours l'avis de l'utilisateur.
+    private func receive(_ path: String, for item: DownloadItem, doubt: String?) {
+        if item.isChosen || doubt != nil {
+            for playlist in playlists {
+                guard let entry = playlist.openEntries.first(where: { $0.id == item.id }) else { continue }
+                if let doubt {
+                    update(playlist.id, entry.id) {
+                        $0.state = .review(path: path, origin: .inbox, reason: doubt.prefix(1).uppercased() + doubt.dropFirst())
+                    }
+                    save()
+                    return
+                }
+                assign(URL(fileURLWithPath: path), to: entry, in: playlist.id)
+                return
+            }
+        }
+        delivered[item.id] = (path, Date())
+        requestScan(library: false)
+    }
+
+    /// Efface du cache les téléchargements que plus aucun morceau n'attend (refusés, en double, écartés).
+    private func sweepCache() {
+        // Sans playlist, rien ne dit à quoi servent ces fichiers.
+        guard !playlists.isEmpty else { return }
+        let kept = Set(playlists.flatMap(\.entries).compactMap(\.state.path) + delivered.values.map(\.path)
+                       + downloads.heldFiles.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
+        var swept = AudioScanner.sweep(cacheURL, olderThan: 120, keeping: kept)
+        if !downloads.isBusy {
+            let doubtful = AudioScanner.sweep(doubtfulURL, olderThan: 120, keeping: kept)
+            swept = (swept.count + doubtful.count, swept.bytes + doubtful.bytes)
+        }
+        if swept.count > 0 { log.info("Cache : \(swept.count) fichiers inutilisés effacés (\(swept.bytes.formatted(.byteCount(style: .file))))") }
+        guard !sweepScheduled, (AudioScanner.files(in: cacheURL) + AudioScanner.files(in: doubtfulURL)).contains(where: { !kept.contains($0.path) }) else { return }
+        sweepScheduled = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(130))
+            self?.sweepScheduled = false
+            self?.requestScan(library: false)
+        }
+    }
+
+    /// Un fichier téléchargé pour un morceau, mais pas reconnu avec certitude, est proposé pour ce morceau.
+    private func adoptDeliveries() {
+        // Le même délai que pour les fichiers du cache, pour laisser sa chance à la reconnaissance.
+        for (id, file) in delivered where Date().timeIntervalSince(file.date) > 4.5 {
+            delivered[id] = nil
+            let taken = playlists.contains { $0.entries.contains { $0.state.path == file.path } }
+            guard !taken, Self.exists(file.path) else { continue }
+            for playlist in playlists {
+                guard let entry = playlist.openEntries.first(where: { $0.id == id }), entry.state == .missing,
+                      !entry.rejected.contains(file.path) else { continue }
+                update(playlist.id, id) {
+                    $0.state = .review(path: file.path, origin: .inbox, reason: "Téléchargé, mais titre ou artiste différent")
+                }
+                log.warning("À vérifier : \((file.path as NSString).lastPathComponent)")
+                break
             }
         }
     }
@@ -488,9 +678,16 @@ final class AppModel {
     }
 
     private var inboxURL: URL { URL(fileURLWithPath: settings.inbox).resolvingSymlinksInPath() }
+    /// Téléchargements Soulseek terminés, en attente de rangement.
+    private var cacheURL: URL { settings.soulseek.finishedFolder.resolvingSymlinksInPath() }
+    private var doubtfulURL: URL { settings.soulseek.doubtfulFolder.resolvingSymlinksInPath() }
+
+    private func isDownload(_ path: String) -> Bool { path.hasPrefix(cacheURL.path + "/") || path.hasPrefix(doubtfulURL.path + "/") }
+
     private var libraryURLs: [URL] { settings.libraryFolders.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() } }
 
     private func origin(of path: String) -> FileOrigin {
+        if isDownload(path) { return .inbox }
         let inbox = inboxURL.path + "/"
         let kept = libraryURLs.contains { $0.path.hasPrefix(inbox) && path.hasPrefix($0.path + "/") }
         return path.hasPrefix(inbox) && !kept ? .inbox : .library
@@ -526,6 +723,7 @@ final class AppModel {
 
     /// Un morceau rangé pour une playlist sert aussi aux autres.
     private func propagateDuplicates() {
+        applyExclusions()
         var filed: [String: URL] = [:]
         for playlist in playlists {
             guard let folder = playlist.destination?.resolve() else { continue }
@@ -538,7 +736,7 @@ final class AppModel {
         for p in playlists.indices {
             let held = playlists[p].heldIDs
             let own = (playlists[p].destination?.resolve()?.path).map { $0 + "/" }
-            for e in playlists[p].entries.indices where !held.contains(playlists[p].entries[e].id) {
+            for e in playlists[p].entries.indices where playlists[p].entries[e].exclusion == nil && !held.contains(playlists[p].entries[e].id) {
                 switch playlists[p].entries[e].state {
                 case .missing, .review: break
                 default: continue
@@ -569,7 +767,9 @@ final class AppModel {
             let root = folder.standardizedFileURL.path + "/"
             let present = await index.candidates(in: [folder], origin: .inbox).ready
                 .filter { !claimed.contains(String($0.path.dropFirst(root.count))) }
-            let open = playlist.openEntries.map { (key: $0.id, entry: $0) }
+            // Un morceau écarté peut déjà être dans le dossier : autant le montrer.
+            let held = playlist.heldIDs
+            let open = playlist.entries.filter { $0.state.isOpen && !held.contains($0.id) }.map { (key: $0.id, entry: $0) }
             guard !present.isEmpty, !open.isEmpty else { continue }
             let matches = await Task.detached { TrackMatcher().match(open, with: present) }.value
             for match in matches where match.verdict == .certain && match.candidate.path.hasPrefix(root) {
@@ -613,15 +813,28 @@ final class AppModel {
         for playlist in playlists {
             guard let destination = playlist.destination, let folder = destination.resolve() else { continue }
             let held = playlist.heldIDs
-            for entry in playlist.entries where !held.contains(entry.id) {
+            for entry in playlist.entries where entry.exclusion == nil && !held.contains(entry.id) {
                 guard case .ready(let path, let origin) = entry.state, Self.volumeIsMounted(path) else { continue }
                 update(playlist.id, entry.id) { $0.state = .processing(path: path, origin: origin) }
                 let state: TrackState
+                // Le cache ne garde jamais un morceau rangé.
+                let isDownload = isDownload(path)
+                let trashes = origin == .inbox && (settings.trashOriginals || isDownload)
+                let rebuilds = rebuilding.contains(entry.id)
+                // Seuls les téléchargements suivent le format et la qualité choisis ; les fichiers personnels restent tels quels.
+                let rules = isDownload || rebuilds ? settings.soulseek.conversionRules : ConversionRules()
+                let label = "\(entry.track.artist) – \(entry.track.title)"
                 do {
                     let name = try await filer.file(URL(fileURLWithPath: path), track: entry.track, into: folder,
-                                                    trashOriginal: origin == .inbox && settings.trashOriginals)
+                                                    trashOriginal: trashes, permanently: isDownload,
+                                                    rules: rules, rebuild: rebuilds) { [log] text in
+                        Task { @MainActor in log.info("\(label) : \(text)") }
+                    }
+                    rebuilding.remove(entry.id)
+                    log.info("Rangé : \(name)")
                     state = .done(fileName: name)
                 } catch {
+                    log.error("\(label) : rangement impossible. \(Self.describe(error))")
                     // Clé débranchée en pleine copie : on reprendra à son retour.
                     state = destination.resolve() == nil ? .ready(path: path, origin: origin)
                         : .failed(path: path, origin: origin, message: Self.describe(error))
@@ -660,10 +873,6 @@ final class AppModel {
 
     // MARK: - Soulseek
 
-    private var slskdConnection: SlskdConnection {
-        SlskdConnection(host: slskdManager.hostURL, apiKey: slskdManager.apiKey)
-    }
-
     func installSlskd() async {
         guard !slskdInstalling else { return }
         slskdInstalling = true
@@ -691,17 +900,31 @@ final class AppModel {
             return
         }
         slskdStatus = .starting
+        log.info("Démarrage de slskd")
         do {
-            try slskdManager.writeConfig(username: s.username, password: s.password, downloadDir: settings.inbox)
+            if s.sharesBuffer {
+                let folder = URL(fileURLWithPath: s.bufferFolder), count = s.bufferCount
+                let added = try await Task.detached { try ShareBuffer.fill(folder, minimum: count) }.value
+                if added > 0 { log.info("Dossier tampon : \(added) fichiers ajoutés") }
+            }
+            let shared = (s.sharesBuffer ? [s.bufferFolder] : []) + (s.sharedFolder.map { [$0] } ?? [])
+            try slskdManager.writeConfig(username: s.username, password: s.password, finishedDir: s.finishedFolder,
+                                         incompleteDir: s.incompleteFolder, sharedFolders: shared.filter(Self.exists))
             try slskdManager.start()
             try await slskdManager.waitForLogin()
+            await downloads.engineStarted()
             slskdStatus = .running
+            log.info("Connecté à Soulseek")
+            if shared.isEmpty { log.info("Aucun dossier partagé : certains utilisateurs refusent d'envoyer leurs fichiers") }
+            if s.autoDownload { downloadMissing() }
         } catch {
+            log.error(Self.describe(error))
             slskdStatus = .error(Self.describe(error))
         }
     }
 
     func stopSlskd() {
+        downloads.engineStopped()
         slskdManager.stop()
         slskdStatus = .stopped
     }
@@ -726,69 +949,39 @@ final class AppModel {
     }
 
     func downloadTrack(_ entry: TrackEntry, in playlistID: String) {
-        guard settings.soulseek.enabled, slskdStatus == .running, downloading[entry.id] == nil,
-              playlist(playlistID)?.heldIDs.contains(entry.id) == false else { return }
-        downloading[entry.id] = DownloadProgress(status: .searching)
-        Task { await performDownload(entry, in: playlistID) }
+        guard settings.soulseek.enabled, slskdStatus == .running,
+              entry.exclusion == nil, playlist(playlistID)?.heldIDs.contains(entry.id) == false else { return }
+        downloads.add(entry)
     }
 
-    func cancelDownload(_ entryID: String) {
-        if let searchID = activeSearches.removeValue(forKey: entryID) {
-            Task { await slskd.deleteSearch(searchID, connection: slskdConnection) }
+    /// La recherche manuelle à ouvrir pour un téléchargement, si son morceau manque toujours.
+    func search(for item: DownloadItem) -> ManualSearch? {
+        for playlist in playlists {
+            if let entry = playlist.openEntries.first(where: { $0.id == item.id }) { return ManualSearch(entry: entry, playlistID: playlist.id) }
         }
-        downloading.removeValue(forKey: entryID)
+        return nil
     }
 
-    private func performDownload(_ entry: TrackEntry, in playlistID: String) async {
-        let conn = slskdConnection
-        let query = "\(entry.track.artist) \(entry.track.title)"
-        do {
-            let searchID = try await slskd.search(query, connection: conn)
-            activeSearches[entry.id] = searchID
-            downloading[entry.id] = DownloadProgress(status: .searching)
-
-            var best: SlskdPicker.Scored?
-            // slskd peut ne livrer les résultats qu'à la fin de la recherche : on attend jusqu'à une minute.
-            for attempt in 0..<20 {
-                try await Task.sleep(for: .seconds(attempt < 3 ? 2 : 3))
-                guard downloading[entry.id] != nil else { return }
-                let results = try await slskd.searchResults(searchID, connection: conn)
-                if let responses = results.responses {
-                    best = SlskdPicker.bestFile(from: responses, track: entry.track, preferences: settings.soulseek)
-                }
-                let done = results.isCompleted
-                if best != nil && (done || attempt >= 4) { break }
-                if done { break }
-            }
-
-            activeSearches.removeValue(forKey: entry.id)
-            await slskd.deleteSearch(searchID, connection: conn)
-
-            guard let pick = best else {
-                downloading[entry.id] = DownloadProgress(status: .failed("Aucun résultat"))
-                scheduleDownloadCleanup(entry.id)
-                return
-            }
-
-            downloading[entry.id] = DownloadProgress(status: .downloading, detail: pick.file.displayName)
-
-            let request = SlskdDownloadRequest(filename: pick.file.filename, size: pick.file.size)
-            try await slskd.download(username: pick.username, files: [request], connection: conn)
-
-            downloading[entry.id] = DownloadProgress(status: .waiting, detail: pick.file.displayName)
-            scheduleDownloadCleanup(entry.id)
-        } catch {
-            guard downloading[entry.id] != nil else { return }
-            downloading[entry.id] = DownloadProgress(status: .failed(Self.describe(error)))
-            scheduleDownloadCleanup(entry.id)
+    /// Télécharge le fichier choisi dans la recherche manuelle.
+    func download(_ hit: SoulseekHit, for search: ManualSearch) {
+        guard slskdStatus == .running,
+              let entry = playlist(search.playlistID)?.entries.first(where: { $0.id == search.entry.id }), entry.exclusion == nil else { return }
+        switch entry.state {
+        case .done, .processing, .ready: return
+        // Le fichier proposé jusqu'ici ne convenait pas.
+        case .review, .failed: reject(entry, in: search.playlistID)
+        case .missing: break
         }
+        downloads.add(entry, choosing: hit)
     }
 
-    private func scheduleDownloadCleanup(_ entryID: String) {
-        Task {
-            try? await Task.sleep(for: .seconds(30))
-            if case .waiting = downloading[entryID]?.status { downloading.removeValue(forKey: entryID) }
-            if case .failed = downloading[entryID]?.status { downloading.removeValue(forKey: entryID) }
+    private func downloadMissing() {
+        guard slskdStatus == .running else { return }
+        for playlist in playlists {
+            for entry in playlist.openEntries where entry.state == .missing && delivered[entry.id] == nil
+                && autoRequested.insert(entry.id).inserted {
+                downloadTrack(entry, in: playlist.id)
+            }
         }
     }
 
@@ -822,6 +1015,7 @@ final class AppModel {
             let saved = try JSONDecoder().decode(SavedState.self, from: data)
             playlists = saved.playlists
             settings = saved.settings
+            blacklist = saved.blacklist ?? []
         } catch {
             // Garde l'ancien fichier de côté au lieu de l'écraser.
             let backup = stateFile.deletingPathExtension().appendingPathExtension("illisible-\(Int(Date().timeIntervalSince1970)).json")
@@ -840,7 +1034,7 @@ final class AppModel {
 
     private func save() {
         do {
-            try JSONEncoder().encode(SavedState(playlists: playlists, settings: settings)).write(to: stateFile, options: .atomic)
+            try JSONEncoder().encode(SavedState(playlists: playlists, settings: settings, blacklist: blacklist)).write(to: stateFile, options: .atomic)
         } catch {
             alert = "Sauvegarde impossible : \(error.localizedDescription)"
         }
@@ -870,7 +1064,7 @@ extension Playlist {
     /// Morceaux qui cherchent un fichier, sauf ceux en attente d'un choix sur un doublon.
     var openEntries: [TrackEntry] {
         let held = heldIDs
-        return entries.filter { $0.state.isOpen && !held.contains($0.id) }
+        return entries.filter { $0.exclusion == nil && $0.state.isOpen && !held.contains($0.id) }
     }
 }
 
@@ -885,17 +1079,6 @@ struct SyncReport: Equatable {
         default: "\(newIDs.count) nouveaux morceaux"
         }
     }
-}
-
-struct DownloadProgress: Equatable {
-    enum Status: Equatable {
-        case searching
-        case downloading
-        case waiting
-        case failed(String)
-    }
-    var status: Status
-    var detail: String?
 }
 
 enum SlskdStatus: Equatable {
