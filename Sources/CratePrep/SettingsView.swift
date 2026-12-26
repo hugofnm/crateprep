@@ -4,10 +4,10 @@ import SwiftUI
 struct SettingsView: View {
     var body: some View {
         TabView {
-            Tab("Fichiers", systemImage: "folder") { FilesSettings() }
+            Tab("Files", systemImage: "folder") { FilesSettings() }
             Tab("Soulseek", systemImage: "person.crop.circle") { AccountSettings() }
-            Tab("Qualité", systemImage: "waveform") { QualitySettings() }
-            Tab("Téléchargements", systemImage: "arrow.down.circle") { DownloadSettings() }
+            Tab("Quality", systemImage: "waveform") { QualitySettings() }
+            Tab("Downloads", systemImage: "arrow.down.circle") { DownloadSettings() }
         }
         .formStyle(.grouped)
         .frame(width: 560)
@@ -36,45 +36,45 @@ private struct FilesSettings: View {
         @Bindable var model = model
         Form {
             Section {
-                LabeledContent("Dossier surveillé") {
+                LabeledContent("Watched folder") {
                     HStack {
                         FolderPath(path: model.settings.inbox)
-                        Button("Modifier…") {
-                            if let path = pick("Quel dossier surveiller ?") { model.settings.inbox = path }
+                        Button("Change…") {
+                            if let path = pick(L("Which folder should be watched?")) { model.settings.inbox = path }
                         }
                     }
                 }
-                Toggle("Mettre l'original à la corbeille une fois rangé", isOn: $model.settings.trashOriginals)
-                Toggle("Synchroniser les playlists à l'ouverture", isOn: $model.settings.syncsOnLaunch)
-                Toggle("Ranger une seule fois un morceau commun à plusieurs playlists", isOn: $model.settings.avoidsCopies)
+                Toggle("Move the original to the Trash once filed", isOn: $model.settings.trashOriginals)
+                Toggle("Sync playlists on launch", isOn: $model.settings.syncsOnLaunch)
+                Toggle("File a track shared by several playlists only once", isOn: $model.settings.avoidsCopies)
             } header: {
-                Text("Récupération")
+                Text("Collection")
             } footer: {
-                Text("Les fichiers qui correspondent à une playlist sont rangés dès leur arrivée dans ce dossier. Les autres ne sont jamais touchés.")
+                Text("Files that match a playlist are filed as soon as they arrive in this folder. The others are never touched.")
             }
             Section {
-                Toggle("Faire analyser les nouveaux morceaux par rekordbox", isOn: $model.settings.analysesAutomatically)
+                Toggle("Have rekordbox analyse new tracks", isOn: $model.settings.analysesAutomatically)
             } header: {
                 Text("rekordbox")
             } footer: {
-                Text("Pour les playlists liées à rekordbox. Quand le Mac est inactif, CratePrep ouvre rekordbox, lui fait importer le dossier, attend l'analyse, puis le referme et la copie sur la clé. Demande l'autorisation Accessibilité.")
+                Text("For playlists linked to rekordbox. When the Mac is idle, CratePrep opens rekordbox, has it import the folder, waits for the analysis, then closes it and copies the analysis to the drive. Requires the Accessibility permission.")
             }
             Section {
                 ForEach(model.settings.libraryFolders, id: \.self) { path in
                     LabeledContent(short(path)) {
-                        Button("Retirer", systemImage: "minus.circle") { model.settings.libraryFolders.removeAll { $0 == path } }
+                        Button("Remove", systemImage: "minus.circle") { model.settings.libraryFolders.removeAll { $0 == path } }
                             .labelStyle(.iconOnly).buttonStyle(.borderless)
                     }
                 }
-                Button("Ajouter un dossier…") {
-                    if let path = pick("Où chercher les morceaux que tu as déjà ?"), !model.settings.libraryFolders.contains(path) {
+                Button("Add a Folder…") {
+                    if let path = pick(L("Where should CratePrep look for the tracks you already have?")), !model.settings.libraryFolders.contains(path) {
                         model.settings.libraryFolders.append(path)
                     }
                 }
             } header: {
-                Text("Morceaux déjà sur ce Mac")
+                Text("Tracks already on this Mac")
             } footer: {
-                Text("Ces fichiers sont copiés vers la clé, les originaux ne bougent pas.")
+                Text("These files are copied to the drive, the originals do not move.")
             }
         }
     }
@@ -87,73 +87,73 @@ private struct AccountSettings: View {
         @Bindable var model = model
         Form {
             Section {
-                Toggle("Activer Soulseek", isOn: $model.settings.soulseek.enabled)
+                Toggle("Enable Soulseek", isOn: $model.settings.soulseek.enabled)
                     .onChange(of: model.settings.soulseek.enabled) { _, on in
                         if on { Task { await model.startSlskd() } } else { model.stopSlskd() }
                     }
                 if model.settings.soulseek.enabled {
-                    LabeledContent("Identifiant") {
-                        TextField("Nom d'utilisateur Soulseek", text: $model.settings.soulseek.username)
+                    LabeledContent("Username") {
+                        TextField("Soulseek username", text: $model.settings.soulseek.username)
                             .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 220)
                     }
-                    LabeledContent("Mot de passe") {
-                        SecureField("Mot de passe Soulseek", text: $model.settings.soulseek.password)
+                    LabeledContent("Password") {
+                        SecureField("Soulseek password", text: $model.settings.soulseek.password)
                             .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 220)
                     }
                     SlskdStatusRow()
                 }
             } header: {
-                Text("Compte")
+                Text("Account")
             } footer: {
-                Text("Télécharge les morceaux manquants via le réseau Soulseek. Crée un compte sur [slsknet.org](https://www.slsknet.org/news/node/1) si tu n'en as pas.")
+                Text("Downloads missing tracks from the Soulseek network. Create an account on [slsknet.org](https://www.slsknet.org/news/node/1) if you do not have one.")
             }
             if model.settings.soulseek.enabled {
                 Section {
-                    Toggle("Partager un dossier tampon", isOn: $model.settings.soulseek.sharesBuffer)
+                    Toggle("Share a buffer folder", isOn: $model.settings.soulseek.sharesBuffer)
                     if model.settings.soulseek.sharesBuffer {
-                        LabeledContent("Dossier tampon") {
+                        LabeledContent("Buffer folder") {
                             HStack {
                                 FolderPath(path: model.settings.soulseek.bufferFolder)
-                                Button("Afficher") { NSWorkspace.shared.open(URL(fileURLWithPath: model.settings.soulseek.bufferFolder)) }
-                                Button("Modifier…") {
-                                    if let path = pick("Quel dossier tampon rendre public sur Soulseek ?") { model.settings.soulseek.bufferFolder = path }
+                                Button("Show") { NSWorkspace.shared.open(URL(fileURLWithPath: model.settings.soulseek.bufferFolder)) }
+                                Button("Change…") {
+                                    if let path = pick(L("Which buffer folder should be public on Soulseek?")) { model.settings.soulseek.bufferFolder = path }
                                 }
                             }
                         }
                         Stepper(value: $model.settings.soulseek.bufferCount, in: 5...200, step: 5) {
-                            LabeledContent("Fichiers au minimum", value: "\(model.settings.soulseek.bufferCount)")
+                            LabeledContent("Minimum number of files", value: "\(model.settings.soulseek.bufferCount)")
                         }
                     }
                 } header: {
-                    Text("Dossier tampon")
+                    Text("Buffer folder")
                 } footer: {
-                    Text("Certains utilisateurs n'envoient rien à qui partage trop peu de fichiers. CratePrep complète ce dossier avec des clics de métronome ; tu peux y ajouter ce que tu veux, tout son contenu est public.")
+                    Text("Some users send nothing to people who share too few files. CratePrep tops up this folder with metronome clicks; you can add whatever you want to it, all its content is public.")
                 }
                 Section {
-                    Toggle("Partager les playlists de la clé USB", isOn: $model.settings.soulseek.sharesPlaylists)
+                    Toggle("Share the playlists of the USB drive", isOn: $model.settings.soulseek.sharesPlaylists)
                     if model.settings.soulseek.sharesPlaylists {
                         let names = model.sharedPlaylists.map(\.playlist.name)
-                        LabeledContent("Partagées en ce moment") {
-                            Text(names.isEmpty ? "Aucune" : names.joined(separator: ", ")).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                        LabeledContent("Shared right now") {
+                            Text(names.isEmpty ? L("No playlists") : names.joined(separator: ", ")).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
                         }
                     }
-                    LabeledContent("Dossier personnel") {
+                    LabeledContent("Personal folder") {
                         HStack {
                             if let path = model.settings.soulseek.sharedFolder {
                                 FolderPath(path: path)
-                                Button("Ne plus partager") { model.settings.soulseek.sharedFolder = nil }
+                                Button("Stop Sharing") { model.settings.soulseek.sharedFolder = nil }
                             } else {
-                                Text("Aucun").foregroundStyle(.secondary)
+                                Text("None").foregroundStyle(.secondary)
                             }
-                            Button("Choisir…") {
-                                if let path = pick("Quel dossier rendre public sur Soulseek ?") { model.settings.soulseek.sharedFolder = path }
+                            Button("Choose…") {
+                                if let path = pick(L("Which folder should be public on Soulseek?")) { model.settings.soulseek.sharedFolder = path }
                             }
                         }
                     }
                 } header: {
-                    Text("Partage supplémentaire")
+                    Text("Additional sharing")
                 } footer: {
-                    Text("Facultatif. Les playlists sont partagées tant que la clé est branchée ; celles rangées à la racine de la clé ne le sont pas. Tout le contenu des dossiers choisis devient visible et téléchargeable par n'importe qui sur Soulseek : n'y mets que ce que tu as le droit de diffuser.")
+                    Text("Optional. Playlists are shared as long as the drive is plugged in; those filed at the root of the drive are not. All the content of the chosen folders becomes visible and downloadable by anyone on Soulseek: only put in them what you have the right to distribute.")
                 }
             }
         }
@@ -167,45 +167,46 @@ private struct QualitySettings: View {
         @Bindable var model = model
         Form {
             Section {
-                LabeledContent("Formats préférés") {
+                LabeledContent("Preferred formats") {
                     FormatPreferenceView(formats: $model.settings.soulseek.preferredFormats)
                 }
-                Picker("Débit minimum (MP3 et AAC)", selection: $model.settings.soulseek.minBitrate) {
+                Picker("Minimum bitrate (MP3 and AAC)", selection: $model.settings.soulseek.minBitrate) {
                     ForEach([128, 192, 256, 320], id: \.self) { Text("\($0) kbps").tag($0) }
                 }
-                Toggle("Éviter les faux « sans perte »", isOn: $model.settings.soulseek.rejectsFakes)
-                    .help("Repère les MP3 réenregistrés en FLAC, AIFF ou WAV, et essaie un autre utilisateur")
-                Toggle("Bloquer l'utilisateur quand je refuse un faux « sans perte »", isOn: $model.settings.soulseek.blocksFakeSenders)
+                Toggle("Avoid fake lossless files", isOn: $model.settings.soulseek.rejectsFakes)
+                    .help("Spots MP3 files re-recorded as FLAC, AIFF or WAV, and tries another user")
+                Toggle("Block the user when I reject a fake lossless file", isOn: $model.settings.soulseek.blocksFakeSenders)
                     .disabled(!model.settings.soulseek.rejectsFakes)
-                    .help("Répondre « Non » dans À vérifier bloque celui qui l'a envoyé")
+                    .help("Answering “No” in To review blocks whoever sent it")
             } header: {
-                Text("Recherche")
+                Text("Search")
             } footer: {
-                Text("Le premier format de la liste est choisi en priorité.")
+                Text("The first format in the list has priority.")
             }
             Section {
-                Toggle("Convertir vers le format préféré", isOn: $model.settings.soulseek.convertsFormats)
-                Picker("AIFF, WAV et FLAC", selection: $model.settings.soulseek.losslessQuality) {
-                    Text("16 bits, 48 kHz maximum").tag(LosslessQuality.compatible)
-                    Text("24 bits, 48 kHz maximum").tag(LosslessQuality.high)
-                    Text("Qualité d'origine").tag(LosslessQuality.original)
+                Toggle("Convert to the preferred format", isOn: $model.settings.soulseek.convertsFormats)
+                Picker("AIFF, WAV and FLAC", selection: $model.settings.soulseek.losslessQuality) {
+                    Text("16-bit, 48 kHz maximum").tag(LosslessQuality.compatible)
+                    Text("24-bit, 48 kHz maximum").tag(LosslessQuality.high)
+                    Text("Original quality").tag(LosslessQuality.original)
                 }
-                Picker("MP3 et AAC créés", selection: $model.settings.soulseek.conversionBitrate) {
+                Picker("MP3 and AAC created", selection: $model.settings.soulseek.conversionBitrate) {
                     ForEach([192, 256, 320], id: \.self) { Text("\($0) kbps").tag($0) }
                 }
             } header: {
                 Text("Conversion")
             } footer: {
-                Text("S'applique aux téléchargements Soulseek et au dossier surveillé. \(advice) FLAC, WAV et AIFF se convertissent entre eux, MP3 et AAC entre eux.\(AudioConverter.mp3Encoder == nil ? " Pour créer des MP3, installe lame : brew install lame." : "")")
+                Text(L("Applies to Soulseek downloads and to the watched folder. \(advice) FLAC, WAV and AIFF convert between each other, and so do MP3 and AAC.")
+                    + (AudioConverter.mp3Encoder == nil ? " " + L("To create MP3 files, install lame: brew install lame.") : ""))
             }
         }
     }
 
     private var advice: String {
         switch model.settings.soulseek.losslessQuality {
-        case .compatible: "Lisible sur toutes les platines, environ 10 Mo par minute en AIFF ou WAV."
-        case .high: "Environ 16 Mo par minute en AIFF ou WAV."
-        case .original: "Jusqu'à 35 Mo par minute, et certaines platines ne lisent pas au-delà de 48 kHz."
+        case .compatible: L("Readable by every player, about 10 MB per minute in AIFF or WAV.")
+        case .high: L("About 16 MB per minute in AIFF or WAV.")
+        case .original: L("Up to 35 MB per minute, and some players cannot read above 48 kHz.")
         }
     }
 }
@@ -218,60 +219,60 @@ private struct DownloadSettings: View {
         Form {
             Section {
                 Stepper(value: $model.settings.soulseek.maxSearches, in: 1...10) {
-                    LabeledContent("Recherches en même temps", value: "\(model.settings.soulseek.maxSearches)")
+                    LabeledContent("Searches at the same time", value: "\(model.settings.soulseek.maxSearches)")
                 }
                 Stepper(value: $model.settings.soulseek.maxDownloads, in: 1...10) {
-                    LabeledContent("Téléchargements en même temps", value: "\(model.settings.soulseek.maxDownloads)")
+                    LabeledContent("Downloads at the same time", value: "\(model.settings.soulseek.maxDownloads)")
                 }
                 Stepper(value: $model.settings.soulseek.cooldown, in: 0...60) {
-                    LabeledContent("Pause entre deux lancements", value: "\(model.settings.soulseek.cooldown) s")
+                    LabeledContent("Pause between two starts", value: "\(model.settings.soulseek.cooldown) s")
                 }
             } header: {
-                Text("Limites")
+                Text("Limits")
             } footer: {
-                Text("La pause s'applique aux recherches et aux téléchargements, chacun de son côté.")
+                Text("The pause applies to searches and downloads separately.")
             }
             Section {
                 Stepper(value: $model.settings.soulseek.queueTimeout, in: 1...60) {
-                    LabeledContent("Attente maximum chez un utilisateur", value: "\(model.settings.soulseek.queueTimeout) min")
+                    LabeledContent("Maximum wait with a user", value: "\(model.settings.soulseek.queueTimeout) min")
                 }
                 Stepper(value: $model.settings.soulseek.maxSources, in: 1...20) {
-                    LabeledContent("Utilisateurs essayés par morceau", value: "\(model.settings.soulseek.maxSources)")
+                    LabeledContent("Users tried per track", value: "\(model.settings.soulseek.maxSources)")
                 }
-                Toggle("Télécharger automatiquement les manquants", isOn: $model.settings.soulseek.autoDownload)
-                Toggle("Chercher à nouveau les introuvables chaque jour", isOn: $model.settings.soulseek.retriesDaily)
+                Toggle("Download missing tracks automatically", isOn: $model.settings.soulseek.autoDownload)
+                Toggle("Search again every day for tracks not found", isOn: $model.settings.soulseek.retriesDaily)
             } header: {
-                Text("Essais")
+                Text("Attempts")
             } footer: {
-                Text("Si un utilisateur refuse ou ne répond pas, le suivant est essayé. Rien n'est cherché quand l'app est fermée.")
+                Text("If a user refuses or does not respond, the next one is tried. Nothing is searched while the app is closed.")
             }
             if !model.settings.soulseek.blockedUsers.isEmpty {
-                Section("Utilisateurs bloqués") {
+                Section("Blocked users") {
                     ForEach(model.settings.soulseek.blockedUsers, id: \.self) { name in
                         LabeledContent(name) {
-                            Button("Débloquer") { model.settings.soulseek.blockedUsers.removeAll { $0 == name } }
+                            Button("Unblock") { model.settings.soulseek.blockedUsers.removeAll { $0 == name } }
                         }
                     }
                 }
             }
             Section {
-                LabeledContent("Dossier") {
+                LabeledContent("Folder") {
                     HStack {
                         FolderPath(path: model.settings.soulseek.cacheFolder)
-                        Button("Afficher") {
+                        Button("Show") {
                             let folder = URL(fileURLWithPath: model.settings.soulseek.cacheFolder)
                             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                             NSWorkspace.shared.open(folder)
                         }
-                        Button("Modifier…") {
-                            if let path = pick("Où garder les téléchargements avant leur rangement ?") { model.settings.soulseek.cacheFolder = path }
+                        Button("Change…") {
+                            if let path = pick(L("Where should downloads be kept before they are filed?")) { model.settings.soulseek.cacheFolder = path }
                         }
                     }
                 }
             } header: {
                 Text("Cache")
             } footer: {
-                Text("Les téléchargements y restent jusqu'à leur rangement sur la clé, puis partent à la corbeille. Changer de dossier relance ce qui est en cours.")
+                Text("Downloads stay there until they are filed on the drive, then go to the Trash. Changing the folder restarts what is in progress.")
             }
         }
     }
@@ -285,27 +286,27 @@ private struct SlskdStatusRow: View {
             switch model.slskdStatus {
             case .stopped:
                 Image(systemName: "circle").foregroundStyle(.tertiary)
-                Text("Arrêté").foregroundStyle(.secondary)
-                Button("Démarrer") { Task { await model.startSlskd() } }
+                Text("Stopped").foregroundStyle(.secondary)
+                Button("Start") { Task { await model.startSlskd() } }
             case .notInstalled:
                 Image(systemName: "arrow.down.circle").foregroundStyle(.orange)
-                Text("Moteur non installé").foregroundStyle(.secondary)
-                Button("Installer") { Task { await model.installSlskd() } }
+                Text("Engine not installed").foregroundStyle(.secondary)
+                Button("Install") { Task { await model.installSlskd() } }
                     .disabled(model.slskdInstalling)
             case .installing(let message):
                 ProgressView().controlSize(.small)
-                Text(message.isEmpty ? "Installation…" : message).foregroundStyle(.secondary)
+                Text(message.isEmpty ? L("Installing…") : message).foregroundStyle(.secondary)
             case .starting:
                 ProgressView().controlSize(.small)
-                Text("Démarrage…").foregroundStyle(.secondary)
+                Text("Starting…").foregroundStyle(.secondary)
             case .running:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("Connecté").foregroundStyle(.secondary)
-                Button("Redémarrer") { Task { await model.restartSlskd() } }
+                Text("Connected").foregroundStyle(.secondary)
+                Button("Restart") { Task { await model.restartSlskd() } }
             case .error(let message):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
                 Text(message).foregroundStyle(.red).lineLimit(4).textSelection(.enabled)
-                Button("Réessayer") { Task { await model.startSlskd() } }
+                Button("Try Again") { Task { await model.startSlskd() } }
             }
         }
     }
@@ -320,19 +321,19 @@ private struct FormatPreferenceView: View {
                 HStack(spacing: 8) {
                     Text(format.label)
                         .frame(width: 80, alignment: .leading)
-                    Button("Monter", systemImage: "chevron.up") { move(format, by: -1) }
+                    Button("Move Up", systemImage: "chevron.up") { move(format, by: -1) }
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                         .disabled(formats.first == format)
-                    Button("Descendre", systemImage: "chevron.down") { move(format, by: 1) }
+                    Button("Move Down", systemImage: "chevron.down") { move(format, by: 1) }
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                         .disabled(formats.last == format)
-                    Button("Retirer", systemImage: "minus.circle") { formats.removeAll { $0 == format } }
+                    Button("Remove", systemImage: "minus.circle") { formats.removeAll { $0 == format } }
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                 }
             }
             let available = AudioPreference.allCases.filter { !formats.contains($0) }
             if !available.isEmpty {
-                Menu("Ajouter…") {
+                Menu("Add…") {
                     ForEach(available) { format in
                         Button(format.label) { formats.append(format) }
                     }

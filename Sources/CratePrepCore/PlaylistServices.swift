@@ -26,10 +26,10 @@ public enum PlaylistServiceError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .notFound(let service): "Playlist \(service.label) introuvable. Vérifie qu'elle est bien publique."
-        case .unreadable(let service): "\(service.label) a changé de format, impossible de lire la playlist."
-        case .http(let service, let code): "\(service.label) a répondu avec une erreur (\(code)). Réessaie dans un instant."
-        case .shortLink: "Ce lien court ne mène pas à une playlist. Ouvre-le dans ton navigateur et copie l'adresse complète."
+        case .notFound(let service): L("\(service.label) playlist not found. Check that it is public.")
+        case .unreadable(let service): L("\(service.label) has changed format, the playlist cannot be read.")
+        case .http(let service, let code): L("\(service.label) responded with an error (\(code)). Try again in a moment.")
+        case .shortLink: L("This short link does not lead to a playlist. Open it in your browser and copy the full address.")
         }
     }
 }
@@ -69,7 +69,7 @@ public struct PlaylistLink: Equatable, Sendable {
         }
     }
 
-    /// Lien court des boutons « Partager » de Deezer et Spotify : il faut le suivre pour connaître la playlist.
+    /// Short link from the "Share" buttons of Deezer and Spotify: it must be followed to find the playlist.
     public static func isShort(_ text: String) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = URLComponents(string: text.contains("://") ? text : "https://" + text)?.host
@@ -77,7 +77,7 @@ public struct PlaylistLink: Equatable, Sendable {
     }
 }
 
-/// Lit une playlist publique, quel que soit son service.
+/// Reads a public playlist, whatever its service.
 public struct PlaylistClient: Sendable {
     let session: URLSession
     let deezer: DeezerClient
@@ -97,7 +97,7 @@ public struct PlaylistClient: Sendable {
         return link
     }
 
-    /// `known` évite de redemander les informations des morceaux déjà importés.
+    /// `known` avoids asking again for the details of tracks already imported.
     public func playlist(_ link: PlaylistLink, known: [Track] = []) async throws -> Playlist {
         let previous = known
         let known = Dictionary(known.map { ($0.songID, $0) }, uniquingKeysWith: { a, _ in a })
@@ -109,10 +109,10 @@ public struct PlaylistClient: Sendable {
             return playlist
         case .spotify:
             var playlist = try await spotifyPlaylist(link)
-            // La page publique ne donne ni album, ni pochette, ni ISRC : Deezer les complète quand il reconnaît le morceau.
+            // The public page gives no album, cover or ISRC: Deezer fills them in when it recognizes the track.
             let found = await deezer.identify(playlist.entries.map(\.track), known: known)
             var tracks = await deezer.addAlbums(to: found, known: known)
-            // Au-delà de 100 titres, un morceau absent de la page n'est pas forcément retiré : on garde ceux déjà vus.
+            // Beyond 100 tracks, a track missing from the page was not necessarily removed: keep those already seen.
             if let total = playlist.announcedCount, total > tracks.count {
                 let current = Set(tracks.map(\.songID))
                 tracks += previous.filter { !current.contains($0.songID) }.prefix(total - tracks.count)
@@ -142,7 +142,7 @@ public struct PlaylistClient: Sendable {
         return playlist
     }
 
-    /// Nombre réel de titres, donné par la page complète.
+    /// Actual number of tracks, given by the full page.
     static func spotifyCount(html: Data) -> Int? {
         String(decoding: html, as: UTF8.self).firstMatch(of: #/music:song_count" content="(\d+)"/#).flatMap { Int($0.1) }
     }
@@ -153,7 +153,7 @@ public struct PlaylistClient: Sendable {
               let end = html.range(of: Data("</script>".utf8), in: start.upperBound..<html.endIndex),
               let root = try? JSONSerialization.jsonObject(with: html[start.upperBound..<end.lowerBound]) as? [String: Any],
               let props = (root["props"] as? [String: Any])?["pageProps"] as? [String: Any] else { throw PlaylistServiceError.unreadable(.spotify) }
-        // Une playlist privée ou supprimée répond 200, avec l'erreur dans la page.
+        // A private or deleted playlist answers 200, with the error in the page.
         if props["status"] as? Int == 404 { throw PlaylistServiceError.notFound(.spotify) }
         guard let data = (props["state"] as? [String: Any])?["data"] as? [String: Any], let entity = data["entity"] as? [String: Any],
               let list = entity["trackList"] as? [[String: Any]] else { throw PlaylistServiceError.unreadable(.spotify) }
@@ -171,7 +171,7 @@ public struct PlaylistClient: Sendable {
     }
 }
 
-/// API publique de Deezer, limitée à 50 requêtes par tranche de 5 secondes.
+/// Public Deezer API, limited to 50 requests per 5 seconds.
 public actor DeezerClient {
     private let session: URLSession
     private var recent: [Date] = []
@@ -205,7 +205,7 @@ public actor DeezerClient {
             let (data, response) = try await session.data(for: PlaylistClient.request(components.url!))
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else { throw PlaylistServiceError.http(.deezer, status) }
-            // Les erreurs arrivent avec un code 200 ; la 4 signale trop de requêtes.
+            // Errors arrive with a 200 code; number 4 means too many requests.
             if let failure = try? JSONDecoder().decode(Failure.self, from: data) {
                 guard failure.error.code == 4, attempt < 2 else { throw PlaylistServiceError.notFound(.deezer) }
                 try await Task.sleep(for: .seconds(5))
@@ -261,7 +261,7 @@ public actor DeezerClient {
         }
     }
 
-    /// Complète genre, date et artiste de l'album. Facultatif : un échec laisse le morceau tel quel.
+    /// Fills in genre, date and album artist. Optional: a failure leaves the track as is.
     func addAlbums(to tracks: [Track], known: [String: Track]) async -> [Track] {
         var result = tracks
         for index in tracks.indices {
@@ -279,7 +279,7 @@ public actor DeezerClient {
         return result
     }
 
-    /// Retrouve sur Deezer des morceaux venus d'ailleurs, sans jamais accepter un doute.
+    /// Finds on Deezer tracks that come from elsewhere, without ever accepting a doubt.
     func identify(_ tracks: [Track], known: [String: Track]) async -> [Track] {
         let wanted = tracks.filter { known[$0.songID]?.artworkTemplate == nil }
         let found: [Track: Track] = await map(Array(Set(wanted))) { track in

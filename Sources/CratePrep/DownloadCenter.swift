@@ -5,60 +5,60 @@ import Observation
 
 struct DownloadItem: Identifiable {
     enum Phase: Equatable {
-        /// Attend son tour pour la recherche.
+        /// Waiting its turn for the search.
         case queued
         case searching
-        /// Trouvé, attend son tour pour le téléchargement.
+        /// Found, waiting its turn for the download.
         case found
-        /// Demandé à l'utilisateur, ou dans sa file d'attente.
+        /// Requested from the user, or in their queue.
         case waiting
         case downloading
         case done
         case failed(String)
     }
 
-    /// Identifiant du morceau dans la playlist.
+    /// Identifier of the track in the playlist.
     var id: String
     var track: Track
     var phase = Phase.queued
-    /// Change à chaque relance, pour ignorer les réponses d'un essai abandonné.
+    /// Changes with each retry, to ignore the answers of an abandoned attempt.
     var run = UUID()
     var query = 0
-    /// Fichiers trouvés, le meilleur d'abord ; `source` est celui en cours.
+    /// Files found, best first; `source` is the current one.
     var sources: [SlskdPicker.Scored] = []
     var source = 0
     var transfer: SlskdTransfer?
     var requestedAt = Date()
-    /// La demande est partie, slskd n'a pas encore répondu.
+    /// The request has been sent, slskd has not answered yet.
     var isRequesting = false
     var lastFailure: String?
     var completedAt: Date?
-    /// Fichier choisi dans la recherche manuelle : aucun autre n'est essayé à sa place.
+    /// File chosen in the manual search: no other one is tried in its place.
     var isChosen = false
-    /// Faux « sans perte » gardé au cas où personne n'aurait mieux.
+    /// Fake lossless file kept in case nobody has better.
     var fallback: Fallback?
 
-    /// La playlist préfère les versions longues.
+    /// The playlist prefers extended versions.
     var wantsExtended = false
-    /// Qui a envoyé le fichier obtenu.
+    /// Who sent the file obtained.
     var sender: String?
-    /// Le fichier obtenu est une version longue.
+    /// The file obtained is an extended version.
     var gotExtended = false
-    /// Le fichier obtenu est un faux « sans perte ».
+    /// The file obtained is a fake lossless file.
     var gotFake = false
-    /// Tailles des fichiers déjà refusés pour ce morceau.
+    /// Sizes of the files already rejected for this track.
     var refused: Set<Int64> = []
-    /// Fichiers incertains, proposés à l'utilisateur si aucune recherche ne donne mieux.
+    /// Uncertain files, offered to the user if no search gives better.
     var doubtful: [SlskdPicker.Scored] = []
 
-    /// Recherches à essayer dans l'ordre.
+    /// Searches to try in order.
     var queries: [(text: String, extended: Bool, broad: Bool)] {
         let long = wantsExtended ? SoulseekQuery.extended(for: track).map { [($0, true, false)] } ?? [] : []
         return long + SoulseekQuery.variants(for: track).map { ($0, false, false) }
             + SoulseekQuery.fallbacks(for: track).map { ($0, false, true) }
     }
 
-    /// Le fichier en cours est une version longue.
+    /// The current file is an extended version.
     var isExtendedSource: Bool {
         if isChosen { return current.map { Track.isExtended($0.file.displayName) } == true && !Track.isExtended(track.title) }
         return queries.indices.contains(query) && queries[query].extended
@@ -78,7 +78,7 @@ struct DownloadItem: Identifiable {
     var speed: Double { phase == .downloading ? transfer?.averageSpeed ?? 0 : 0 }
     var fraction: Double { size > 0 ? min(1, Double(bytes) / Double(size)) : 0 }
 
-    /// Le même morceau, à reprendre depuis le début.
+    /// The same track, to start again from the beginning.
     var restarted: DownloadItem {
         var item = DownloadItem(id: id, track: track, wantsExtended: wantsExtended)
         item.refused = refused
@@ -99,17 +99,17 @@ struct DownloadItem: Identifiable {
     }
 }
 
-/// File des recherches et téléchargements Soulseek, dans les limites choisies dans les réglages.
+/// Queue of Soulseek searches and downloads, within the limits chosen in the settings.
 @MainActor @Observable
 final class DownloadCenter {
     private(set) var items: [DownloadItem] = []
-    /// `false` quand slskd a perdu le serveur Soulseek : rien n'est lancé en attendant.
+    /// `false` when slskd has lost the Soulseek server: nothing is started in the meantime.
     private(set) var isOnline = true
 
     @ObservationIgnored var settings = SoulseekSettings()
-    /// Appelé avec le téléchargement terminé, son fichier et ce qui fait douter de sa qualité.
+    /// Called with the finished download, its file and what casts doubt on its quality.
     @ObservationIgnored var onFinish: (DownloadItem, URL, String?) -> Void = { _, _, _ in }
-    /// Appelé quand un morceau est abandonné.
+    /// Called when a track is given up.
     @ObservationIgnored var onFailure: (DownloadItem) -> Void = { _ in }
     @ObservationIgnored private let client = SlskdClient()
     @ObservationIgnored private let connection: SlskdConnection
@@ -131,19 +131,19 @@ final class DownloadCenter {
     var activeCount: Int { items.filter { !$0.isFinished }.count }
     var totalSpeed: Double { items.reduce(0) { $0 + $1.speed } }
 
-    // MARK: - File gardée entre deux lancements
+    // MARK: - Queue kept between two launches
 
     private struct QueuedDownload: Codable, Equatable {
         var id: String
         var track: Track
-        /// Fichier choisi à la main.
+        /// File chosen by hand.
         var chosen: SlskdPicker.Scored?
         var failure: String?
         var wantsExtended: Bool?
         var refused: Set<Int64>?
     }
 
-    /// Reprend la file de la dernière fois, sans les morceaux qui ne manquent plus.
+    /// Resumes the queue from last time, without the tracks that are no longer missing.
     func restore(where isWanted: (String) -> Bool) {
         guard let data = try? Data(contentsOf: queueFile), let queue = try? JSONDecoder().decode([QueuedDownload].self, from: data) else { return }
         savedQueue = queue
@@ -158,7 +158,7 @@ final class DownloadCenter {
             if let failure = saved.failure { item.phase = .failed(failure) }
             items.append(item)
         }
-        if activeCount > 0 { log.info("File reprise : \(activeCount) téléchargements") }
+        if activeCount > 0 { log.info(L("Queue resumed: \(activeCount) downloads")) }
         saveQueue()
     }
 
@@ -170,7 +170,7 @@ final class DownloadCenter {
         guard queue != savedQueue else { return }
         savedQueue = queue
         do { try JSONEncoder().encode(queue).write(to: queueFile, options: .atomic) } catch {
-            log.warning("File non sauvegardée : \(error.localizedDescription)")
+            log.warning(L("Queue not saved: \(error.localizedDescription)"))
         }
     }
 
@@ -188,7 +188,7 @@ final class DownloadCenter {
         startLoop()
     }
 
-    /// Télécharge un fichier précis, à la place de ce qui était prévu pour ce morceau.
+    /// Downloads a specific file, instead of what was planned for this track.
     func add(_ entry: TrackEntry, choosing hit: SoulseekHit) {
         if let existing = self[entry.id] {
             items.removeAll { $0.id == entry.id }
@@ -198,7 +198,7 @@ final class DownloadCenter {
         item.isChosen = true
         item.sources = [hit.source]
         item.phase = .found
-        // Demandé à la main : il passe devant la file automatique.
+        // Requested by hand: it goes ahead of the automatic queue.
         items.insert(item, at: 0)
         saveQueue()
         startLoop()
@@ -216,11 +216,11 @@ final class DownloadCenter {
         items.removeAll { $0.id == id }
         saveQueue()
         guard !item.isFinished else { return }
-        log.info("Annulé : \(item.name)")
+        log.info(L("Cancelled: \(item.name)"))
         discard(item)
     }
 
-    /// Abandonne ce qui vient de cet utilisateur et passe aux autres.
+    /// Gives up what comes from this user and moves on to the others.
     func drop(_ username: String) {
         for item in items where !item.isFinished {
             let wasCurrent = item.current?.username == username
@@ -228,11 +228,11 @@ final class DownloadCenter {
                 let kept = $0.sources.enumerated().filter { $0.offset <= item.source || $0.element.username != username }
                 $0.sources = kept.map(\.element)
             }
-            // Un transfert terminé, en cours de contrôle, va à son terme.
+            // A finished transfer, being checked, runs its course.
             guard wasCurrent, item.phase == .found || (item.isTransferring && item.transfer?.isSucceeded != true) else { continue }
             discard(item)
             update(item.id) { $0.run = UUID() }
-            if let current = self[item.id] { nextSource(current, reason: "utilisateur bloqué") }
+            if let current = self[item.id] { nextSource(current, reason: L("user blocked")) }
         }
     }
 
@@ -242,10 +242,10 @@ final class DownloadCenter {
         saveQueue()
     }
 
-    // MARK: - Moteur
+    // MARK: - Engine
 
     func engineStarted() async {
-        // Restes d'une session précédente : l'app ne les suit plus.
+        // Leftovers of a previous session: the app no longer follows them.
         let leftovers = (try? await client.downloads(connection: connection)) ?? []
         for transfer in leftovers { await client.removeDownload(transfer, connection: connection) }
         sweepIncomplete()
@@ -254,7 +254,7 @@ final class DownloadCenter {
         startLoop()
     }
 
-    /// Ce qui était en cours reprendra au prochain démarrage.
+    /// What was in progress will resume at the next start.
     func engineStopped() {
         isEngineReady = false
         loop?.cancel()
@@ -279,10 +279,10 @@ final class DownloadCenter {
         }
     }
 
-    /// slskd garde les morceaux de fichiers abandonnés : ils s'effacent quand plus rien n'est en cours.
+    /// slskd keeps the pieces of abandoned files: they are deleted when nothing is in progress any more.
     private func sweepIncomplete() {
         let swept = AudioScanner.sweep(settings.incompleteFolder, olderThan: 0)
-        if swept.count > 0 { log.info("Cache : \(swept.count) fichiers incomplets effacés (\(swept.bytes.formatted(.byteCount(style: .file))))") }
+        if swept.count > 0 { log.info(L("Cache: \(swept.count) incomplete files deleted (\(swept.bytes.formatted(.byteCount(style: .file))))")) }
     }
 
     private func tick() async {
@@ -292,7 +292,7 @@ final class DownloadCenter {
         guard !Task.isCancelled else { return }
         if online != isOnline {
             isOnline = online
-            if online { log.info("Reconnecté au serveur Soulseek") } else { log.warning("Serveur Soulseek déconnecté, la file attend son retour") }
+            if online { log.info(L("Reconnected to the Soulseek server")) } else { log.warning(L("Soulseek server disconnected, the queue is waiting for it to return")) }
         }
         guard online else { return }
 
@@ -305,7 +305,7 @@ final class DownloadCenter {
             }
             Task { await request(next) }
         }
-        // Inutile de chercher bien avant de pouvoir télécharger : les résultats seraient périmés.
+        // No need to search long before being able to download: the results would be stale.
         let ahead = items.filter { $0.phase == .found }.count
         if ahead < settings.maxDownloads, let next = items.first(where: { $0.phase == .queued }),
            searchGate.start(active: items.filter { $0.phase == .searching }.count, limit: settings.maxSearches, cooldown: settings.cooldown) {
@@ -314,14 +314,14 @@ final class DownloadCenter {
         }
     }
 
-    // MARK: - Recherche
+    // MARK: - Search
 
-    /// Recherche lancée à la main, hors de la file. `progress` reçoit le nombre de fichiers déjà trouvés.
+    /// Search started by hand, outside the queue. `progress` receives the number of files already found.
     func manualSearch(_ query: String, progress: (Int) -> Void) async throws -> [SlskdPeerResponse] {
-        log.info("Recherche manuelle « \(query) »")
+        log.info(L("Manual search “\(query)”"))
         let client = client, connection = connection
         let id = try await client.search(query, connection: connection)
-        // Hors de cette tâche : la recherche est aussi effacée quand la fenêtre se ferme.
+        // Outside this task: the search is also deleted when the window closes.
         defer { Task.detached { await client.deleteSearch(id, connection: connection) } }
         for _ in 0..<60 {
             try await Task.sleep(for: .seconds(1))
@@ -335,11 +335,11 @@ final class DownloadCenter {
     private func search(_ item: DownloadItem) async {
         let queries = item.queries
         let (query, extended, broad) = queries[min(item.query, queries.count - 1)]
-        log.info("Recherche « \(query) »")
+        log.info(L("Search “\(query)”"))
         do {
             let id = try await client.search(query, connection: connection)
             var results = 0
-            // La recherche se termine d'elle-même ; au-delà d'une minute, on prend ce qui est arrivé.
+            // The search ends by itself; beyond a minute, take what has arrived.
             for _ in 0..<30 {
                 try await Task.sleep(for: .seconds(2))
                 guard isCurrent(item) else { return await client.deleteSearch(id, connection: connection) }
@@ -357,34 +357,35 @@ final class DownloadCenter {
             let sources = Array(ranked.filter { $0.doubt == nil }.prefix(settings.maxSources))
             let doubtful = item.doubtful + ranked.filter { $0.doubt != nil }
             if !sources.isEmpty {
-                log.info("\(item.name) : \(results) fichiers chez \(responses.count) utilisateurs, \(sources.count) retenus")
+                log.info(L("\(item.name): \(results) files from \(responses.count) users, \(sources.count) kept"))
                 update(item.id) { $0.sources = sources; $0.phase = .found }
             } else if item.query + 1 < queries.count {
-                log.info("\(item.name) : rien d'utilisable parmi \(results) fichiers, \(extended ? "pas de version longue" : "nouvel essai avec « \(queries[item.query + 1].text) »")")
+                log.info(extended ? L("\(item.name): nothing usable among \(results) files, no extended version")
+                    : L("\(item.name): nothing usable among \(results) files, trying again with “\(queries[item.query + 1].text)”"))
                 update(item.id) { $0.query += 1; $0.phase = .queued; $0.doubtful = doubtful }
             } else if !doubtful.isEmpty {
                 let proposals = Array(SlskdPicker.best(doubtful).prefix(settings.maxSources))
-                log.info("\(item.name) : rien de sûr, le fichier le plus proche sera à vérifier (\(proposals[0].doubt ?? ""))")
+                log.info(L("\(item.name): nothing certain, the closest file will need a review (\(proposals[0].doubt ?? ""))"))
                 update(item.id) { $0.sources = proposals; $0.phase = .found }
             } else {
-                fail(item, results == 0 ? "Aucun résultat" : "\(results) fichiers trouvés, aucun ne convient (version, format, débit, durée ou artiste)")
+                fail(item, results == 0 ? L("No results") : L("\(results) files found, none suitable (version, format, bitrate, duration or artist)"))
             }
         } catch {
             guard isCurrent(item) else { return }
             if await !client.isLoggedIn(connection: connection), isCurrent(item) {
-                log.warning("\(item.name) : recherche interrompue par une coupure, elle sera relancée")
+                log.warning(L("\(item.name): search interrupted by a disconnection, it will be restarted"))
                 update(item.id) { $0.phase = .queued }
             } else if isCurrent(item) {
-                fail(item, "Recherche impossible : \(error.localizedDescription)")
+                fail(item, L("Search failed: \(error.localizedDescription)"))
             }
         }
     }
 
-    // MARK: - Téléchargement
+    // MARK: - Download
 
     private func request(_ item: DownloadItem) async {
-        guard let pick = item.current else { return fail(item, "Aucune source") }
-        log.info("Demande à \(pick.username) : \(pick.file.displayName)")
+        guard let pick = item.current else { return fail(item, L("No source")) }
+        log.info(L("Requesting from \(pick.username): \(pick.file.displayName)"))
         let file = SlskdDownloadRequest(filename: pick.file.filename, size: pick.file.size)
         do {
             try await client.download(username: pick.username, files: [file], connection: connection)
@@ -394,7 +395,7 @@ final class DownloadCenter {
             guard isCurrent(item) else { return discard(item) }
             if await !client.isLoggedIn(connection: connection) {
                 guard isCurrent(item) else { return }
-                log.warning("\(item.name) : demande interrompue par une coupure, elle sera relancée")
+                log.warning(L("\(item.name): request interrupted by a disconnection, it will be restarted"))
                 update(item.id) { $0.phase = .found; $0.isRequesting = false }
             } else if isCurrent(item) {
                 nextSource(item, reason: error.localizedDescription)
@@ -406,15 +407,15 @@ final class DownloadCenter {
         guard items.contains(where: \.isTransferring) else { return }
         let transfers: [SlskdTransfer]
         do { transfers = try await client.downloads(connection: connection) } catch {
-            if !Task.isCancelled { log.warning("État des téléchargements illisible : \(error.localizedDescription)") }
+            if !Task.isCancelled { log.warning(L("Download status unreadable: \(error.localizedDescription)")) }
             return
         }
         guard !Task.isCancelled else { return }
         for item in items where item.isTransferring && !item.isRequesting {
             let matches = transfers.filter { Self.isTransfer($0, of: item) }
             guard let transfer = matches.first(where: { !$0.isCompleted }) ?? matches.last else {
-                // La liste a pu être lue juste avant l'arrivée de la demande.
-                if Date().timeIntervalSince(item.requestedAt) > 15 { nextSource(item, reason: "transfert disparu") }
+                // The list may have been read just before the request arrived.
+                if Date().timeIntervalSince(item.requestedAt) > 15 { nextSource(item, reason: L("transfer gone")) }
                 continue
             }
             if transfer.isSucceeded {
@@ -423,11 +424,11 @@ final class DownloadCenter {
                 Task { await client.removeDownload(transfer, connection: connection) }
                 nextSource(item, reason: transfer.failureReason)
             } else if transfer.isInProgress {
-                if item.phase != .downloading { log.info("\(item.name) : téléchargement depuis \(transfer.username)") }
+                if item.phase != .downloading { log.info(L("\(item.name): downloading from \(transfer.username)")) }
                 update(item.id) { $0.phase = .downloading; $0.transfer = transfer }
             } else if Date().timeIntervalSince(item.requestedAt) > Double(settings.queueTimeout) * 60 {
                 Task { await client.removeDownload(transfer, connection: connection) }
-                nextSource(item, reason: "toujours en file d'attente après \(settings.queueTimeout) min")
+                nextSource(item, reason: L("still queued after \(settings.queueTimeout) min"))
             } else {
                 update(item.id) { $0.phase = .waiting; $0.transfer = transfer }
             }
@@ -436,19 +437,19 @@ final class DownloadCenter {
 
     private func finish(_ item: DownloadItem, _ transfer: SlskdTransfer) {
         guard let file = Self.localFile(for: transfer, in: settings.finishedFolder) else {
-            // slskd déplace le fichier juste après la fin du transfert.
+            // slskd moves the file right after the end of the transfer.
             guard let date = item.completedAt else { return update(item.id) { $0.completedAt = Date(); $0.transfer = transfer } }
-            if Date().timeIntervalSince(date) > 20 { fail(item, "Fichier terminé mais introuvable dans le cache") }
+            if Date().timeIntervalSince(date) > 20 { fail(item, L("File finished but not found in the cache")) }
             return
         }
         Task { await client.removeDownload(transfer, connection: connection) }
-        // Le transfert n'est plus suivi pendant le contrôle.
+        // The transfer is no longer followed during the check.
         update(item.id) { $0.isRequesting = true; $0.transfer = transfer }
-        log.info("Terminé : \(file.lastPathComponent) (\(item.size.formatted(.byteCount(style: .file))))")
+        log.info(L("Finished: \(file.lastPathComponent) (\(item.size.formatted(.byteCount(style: .file))))"))
         let checksFakes = settings.rejectsFakes
         guard checksFakes || item.current?.doubt != nil else { return deliver(item, file, doubt: nil, extended: item.isExtendedSource) }
         Task {
-            // Le dossier des téléchargements terminés est rangé automatiquement : le fichier en sort le temps du contrôle.
+            // The folder of finished downloads is filed automatically: the file leaves it while it is being checked.
             let folder = settings.doubtfulFolder.appendingPathComponent(UUID().uuidString), manager = FileManager.default
             let aside = folder.appendingPathComponent(file.lastPathComponent)
             guard (try? manager.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
@@ -461,12 +462,12 @@ final class DownloadCenter {
                 return
             }
             var question = current.current?.doubt
-            if question == "Durée inconnue", length != nil, current.track.duration != nil {
-                // Le fichier est là : sa vraie durée lève le doute, ou le précise.
+            if question == L("Unknown duration"), length != nil, current.track.duration != nil {
+                // The file is here: its real duration settles the doubt, or makes it more precise.
                 question = SlskdPicker.lengthDoubt(length, for: current.track)
                 if let length, let wanted = current.track.duration, abs(length - wanted) > 30 {
                     try? manager.removeItem(at: folder)
-                    return nextSource(current, reason: question ?? "durée différente")
+                    return nextSource(current, reason: question ?? L("different duration"))
                 }
             }
             if doubt == nil, let question {
@@ -475,15 +476,15 @@ final class DownloadCenter {
             }
             guard let doubt else {
                 if let fallback = current.fallback { try? manager.removeItem(at: fallback.file.deletingLastPathComponent()) }
-                // Rien à signaler : il retourne dans le dossier rangé automatiquement.
+                // Nothing to report: it goes back to the folder that is filed automatically.
                 try? manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                guard (try? manager.moveItem(at: aside, to: file)) != nil else { return fail(current, "Fichier impossible à déplacer dans le cache") }
+                guard (try? manager.moveItem(at: aside, to: file)) != nil else { return fail(current, L("The file could not be moved within the cache")) }
                 try? manager.removeItem(at: folder)
                 return deliver(current, file, doubt: nil, extended: current.isExtendedSource)
             }
-            let reason = "faux sans perte probable, \(doubt)" + (question.map { ". \($0)" } ?? "")
+            let reason = L("probably fake lossless, \(doubt)") + (question.map { ". \($0)" } ?? "")
             if current.isChosen { return deliver(current, aside, doubt: reason, extended: current.isExtendedSource, isFake: true) }
-            // Le premier trouvé suffit comme solution de secours.
+            // The first one found is enough as a fallback.
             if current.fallback == nil {
                 update(item.id) { $0.fallback = .init(file: aside, isExtended: current.isExtendedSource, username: current.current?.username, doubt: reason) }
             } else {
@@ -501,14 +502,14 @@ final class DownloadCenter {
         onFinish(self[item.id] ?? item, file, doubt)
     }
 
-    /// Fichiers mis de côté, à ne pas effacer.
+    /// Files set aside, not to be deleted.
     var heldFiles: [String] { items.compactMap { $0.fallback?.file.path } }
-    /// Un contrôle est en cours : ses fichiers ne sont encore à personne.
+    /// A check is in progress: its files do not belong to anyone yet.
     var isBusy: Bool { items.contains(where: \.isRequesting) }
 
     private func nextSource(_ item: DownloadItem, reason: String) {
-        log.warning("\(item.name) : échec chez \(item.current?.username ?? "?"), \(reason)")
-        // Pas de version longue utilisable : la version courte fait l'affaire.
+        log.warning(L("\(item.name): failed with \(item.current?.username ?? "?"), \(reason)"))
+        // No usable extended version: the short version will do.
         if item.source + 1 >= item.sources.count, item.isExtendedSource, !item.isChosen {
             return update(item.id) {
                 $0.query += 1
@@ -533,15 +534,15 @@ final class DownloadCenter {
 
     private func fail(_ item: DownloadItem, _ message: String) {
         if let fallback = self[item.id]?.fallback {
-            log.info("\(item.name) : personne n'a mieux, le faux sans perte est proposé")
+            log.info(L("\(item.name): nobody has better, the fake lossless file is offered"))
             return deliver(item, fallback.file, doubt: fallback.doubt, extended: fallback.isExtended, sender: fallback.username, isFake: true)
         }
-        log.error("\(item.name) : abandon. \(message)")
+        log.error(L("\(item.name): given up. \(message)"))
         update(item.id) { $0.phase = .failed(message); $0.isRequesting = false }
         onFailure(item)
     }
 
-    /// Retire de slskd un transfert abandonné.
+    /// Removes an abandoned transfer from slskd.
     private func discard(_ item: DownloadItem) {
         guard item.current != nil else { return }
         Task {
@@ -552,7 +553,7 @@ final class DownloadCenter {
         }
     }
 
-    // MARK: - Outils
+    // MARK: - Tools
 
     private func isCurrent(_ item: DownloadItem) -> Bool { self[item.id]?.run == item.run }
 
@@ -570,7 +571,7 @@ final class DownloadCenter {
         return Double(audio.length) / audio.fileFormat.sampleRate
     }
 
-    /// slskd nettoie le nom du fichier et le numérote s'il existe déjà : la taille départage.
+    /// slskd cleans up the file name and numbers it if it already exists: the size settles it.
     private static func localFile(for transfer: SlskdTransfer, in folder: URL) -> URL? {
         let name = transfer.filename.split(separator: "\\").last.map(String.init) ?? transfer.filename
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
@@ -583,8 +584,8 @@ final class DownloadCenter {
 }
 
 extension SoulseekSettings {
-    var finishedFolder: URL { URL(fileURLWithPath: cacheFolder).appendingPathComponent("Soulseek terminés") }
-    /// Téléchargements en cours de contrôle, ou soupçonnés d'être de faux « sans perte ».
-    var doubtfulFolder: URL { URL(fileURLWithPath: cacheFolder).appendingPathComponent("Soulseek à contrôler") }
-    var incompleteFolder: URL { URL(fileURLWithPath: cacheFolder).appendingPathComponent("Soulseek en cours") }
+    var finishedFolder: URL { LegacyFolder.url("Soulseek finished", formerly: "Soulseek terminés", in: cacheFolder) }
+    /// Downloads being checked, or suspected of being fake lossless files.
+    var doubtfulFolder: URL { LegacyFolder.url("Soulseek to check", formerly: "Soulseek à contrôler", in: cacheFolder) }
+    var incompleteFolder: URL { LegacyFolder.url("Soulseek incomplete", formerly: "Soulseek en cours", in: cacheFolder) }
 }

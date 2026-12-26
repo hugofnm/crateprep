@@ -6,18 +6,18 @@ extension DownloadItem {
 
     var shortStatus: String {
         switch phase {
-        case .queued: "En attente"
-        case .searching: "Recherche…"
-        case .found: "Trouvé, attend son tour"
-        case .waiting: transfer?.placeInQueue.map { "File d'attente, n° \($0)" } ?? "File d'attente"
-        case .downloading: "Téléchargement"
-        case .done: "Terminé"
+        case .queued: L("Waiting")
+        case .searching: L("Searching…")
+        case .found: L("Found, waiting its turn")
+        case .waiting: transfer?.placeInQueue.map { L("In queue, no. \($0)") } ?? L("In queue")
+        case .downloading: L("Downloading")
+        case .done: L("Finished")
         case .failed(let message): message
         }
     }
 }
 
-/// Avancement des téléchargements Soulseek et journal.
+/// Progress of Soulseek downloads and log.
 struct DownloadsView: View {
     static let selectionID = "downloads"
 
@@ -28,9 +28,9 @@ struct DownloadsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Affichage", selection: $tab) {
-                Text("Téléchargements").tag(Tab.downloads)
-                Text("Journal").tag(Tab.log)
+            Picker("View", selection: $tab) {
+                Text("Downloads").tag(Tab.downloads)
+                Text("Log").tag(Tab.log)
             }
             .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 320).padding(12)
             Divider()
@@ -39,14 +39,14 @@ struct DownloadsView: View {
             case .log: LogView()
             }
         }
-        .navigationTitle("Téléchargements")
+        .navigationTitle("Downloads")
         .navigationSubtitle(subtitle)
         .toolbar {
-            Button("Effacer les terminés", systemImage: "checkmark.circle") { model.downloads.clearFinished() }
-                .help("Retire de la liste les téléchargements terminés ou en échec")
+            Button("Clear Finished", systemImage: "checkmark.circle") { model.downloads.clearFinished() }
+                .help("Removes finished or failed downloads from the list")
                 .disabled(!model.downloads.items.contains(where: \.isFinished))
-            Button("Tout annuler", systemImage: "xmark.circle") { model.cancelAllDownloads() }
-                .help("Annule tout ce qui est en cours ou en attente")
+            Button("Cancel All", systemImage: "xmark.circle") { model.cancelAllDownloads() }
+                .help("Cancels everything in progress or waiting")
                 .disabled(model.downloads.activeCount == 0)
         }
     }
@@ -54,27 +54,27 @@ struct DownloadsView: View {
     private var subtitle: String {
         switch model.slskdStatus {
         case .running:
-            if !model.downloads.isOnline, model.downloads.activeCount > 0 { return "Serveur Soulseek déconnecté, reconnexion…" }
+            if !model.downloads.isOnline, model.downloads.activeCount > 0 { return L("Soulseek server disconnected, reconnecting…") }
             let count = model.downloads.items.filter { $0.phase == .downloading }.count
-            return count > 0 ? "\(count) en cours · \(Self.speed(model.downloads.totalSpeed))" : "Connecté"
-        case .starting, .installing: return "Connexion à Soulseek…"
-        case .error: return "Soulseek en erreur, voir le journal"
-        case .stopped, .notInstalled: return "Soulseek arrêté, voir les réglages"
+            return count > 0 ? L("\(count) in progress · \(Self.speed(model.downloads.totalSpeed))") : L("Connected")
+        case .starting, .installing: return L("Connecting to Soulseek…")
+        case .error: return L("Soulseek error, see the log")
+        case .stopped, .notInstalled: return L("Soulseek stopped, see the settings")
         }
     }
 
     private var list: some View {
         List {
-            section("En cours") { $0.isTransferring || $0.phase == .searching }
-            section("En attente") { $0.phase == .queued || $0.phase == .found }
-            section("Échecs") { $0.failure != nil }
-            section("Terminés") { $0.phase == .done }
+            section(L("In progress")) { $0.isTransferring || $0.phase == .searching }
+            section(L("Waiting")) { $0.phase == .queued || $0.phase == .found }
+            section(L("Failed")) { $0.failure != nil }
+            section(L("Done")) { $0.phase == .done }
         }
         .listStyle(.inset)
         .overlay {
             if model.downloads.items.isEmpty {
-                ContentUnavailableView("Aucun téléchargement", systemImage: "arrow.down.circle",
-                                       description: Text("Coche des morceaux manquants dans une playlist, puis lance leur téléchargement."))
+                ContentUnavailableView("No downloads", systemImage: "arrow.down.circle",
+                                       description: Text("Tick some missing tracks in a playlist, then start downloading them."))
             }
         }
     }
@@ -101,7 +101,7 @@ private struct DownloadRow: View {
                     Text(item.track.title).lineLimit(1)
                     Text(item.track.artist).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if item.isTransferring { ProgressView(value: item.fraction).accessibilityLabel("Avancement") }
+                if item.isTransferring { ProgressView(value: item.fraction).accessibilityLabel("Progress") }
                 if item.phase == .searching { ProgressView().progressViewStyle(.linear) }
                 Text(detail).font(.caption).monospacedDigit().lineLimit(2)
                     .foregroundStyle(item.failure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
@@ -110,20 +110,20 @@ private struct DownloadRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if item.failure != nil {
                 if let search = model.search(for: item) {
-                    Button("Recherche manuelle", systemImage: "magnifyingglass") { model.manualSearch = search }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Choisir soi-même un fichier")
+                    Button("Manual search", systemImage: "magnifyingglass") { model.manualSearch = search }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Choose a file yourself")
                 }
-                Button("Réessayer", systemImage: "arrow.clockwise") { model.downloads.retry(item.id) }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Réessayer")
+                Button("Try Again", systemImage: "arrow.clockwise") { model.downloads.retry(item.id) }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Try Again")
             }
-            Button(item.isFinished ? "Retirer" : "Annuler", systemImage: "xmark.circle") { model.cancelDownload(item.id) }
+            Button(item.isFinished ? "Remove" : "Cancel", systemImage: "xmark.circle") { model.cancelDownload(item.id) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                .help(item.isFinished ? "Retirer de la liste" : "Annuler")
+                .help(item.isFinished ? "Remove from the list" : "Cancel")
         }
         .padding(.vertical, 4)
         .contextMenu {
             if let username = item.current?.username {
-                Button("Bloquer \(username)") { model.block(username) }.disabled(model.settings.soulseek.blockedUsers.contains(username))
+                Button("Block \(username)") { model.block(username) }.disabled(model.settings.soulseek.blockedUsers.contains(username))
             }
         }
     }
@@ -132,19 +132,20 @@ private struct DownloadRow: View {
         var parts: [String] = []
         if item.phase == .downloading {
             let style = ByteCountFormatStyle(style: .file)
-            parts.append("\(item.bytes.formatted(style)) sur \(item.size.formatted(style))")
+            parts.append(L("\(item.bytes.formatted(style)) of \(item.size.formatted(style))"))
             parts.append(DownloadsView.speed(item.speed))
             if item.speed > 0 {
                 let left = Double(item.size - item.bytes) / item.speed
-                parts.append("reste \(Duration.seconds(left).formatted(.time(pattern: .minuteSecond)))")
+                parts.append(L("\(Duration.seconds(left).formatted(.time(pattern: .minuteSecond))) left"))
             }
         } else {
             parts.append(item.shortStatus)
         }
         if !item.isFinished, let source = item.current {
-            let conversion = source.conversion.map { " à convertir en \($0.label)" } ?? ""
-            parts.append("\(item.isExtendedSource ? "Version longue, " : "")\(source.file.fileExtension.uppercased())\(conversion) chez \(source.username)")
-            if item.source > 0 { parts.append("source \(item.source + 1) sur \(item.sources.count)") }
+            let format = source.file.fileExtension.uppercased()
+            if item.isExtendedSource { parts.append(L("Extended version")) }
+            parts.append(source.conversion.map { L("\(format) to convert to \($0.label), from \(source.username)") } ?? L("\(format) from \(source.username)"))
+            if item.source > 0 { parts.append(L("source \(item.source + 1) of \(item.sources.count)")) }
         }
         return parts.joined(separator: " · ")
     }
@@ -158,19 +159,19 @@ private struct LogView: View {
         let lines = model.log.lines.reversed().filter { !problemsOnly || $0.level != .info }
         VStack(spacing: 0) {
             HStack {
-                Toggle("Problèmes seulement", isOn: $problemsOnly).toggleStyle(.checkbox)
+                Toggle("Problems only", isOn: $problemsOnly).toggleStyle(.checkbox)
                 Spacer()
-                Button("Copier") {
+                Button("Copy") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(lines.reversed().map(\.formatted).joined(separator: "\n"), forType: .string)
                 }
                 .disabled(lines.isEmpty)
-                Menu("Fichiers") {
-                    Button("Journal de CratePrep") { NSWorkspace.shared.activateFileViewerSelecting([model.log.fileURL]) }
-                    Button("Journal de slskd") { NSWorkspace.shared.activateFileViewerSelecting([model.slskdManager.logURL]) }
+                Menu("Files") {
+                    Button("CratePrep log") { NSWorkspace.shared.activateFileViewerSelecting([model.log.fileURL]) }
+                    Button("slskd log") { NSWorkspace.shared.activateFileViewerSelecting([model.slskdManager.logURL]) }
                 }
                 .fixedSize()
-                Button("Vider") { model.log.clear() }.disabled(model.log.lines.isEmpty)
+                Button("Clear") { model.log.clear() }.disabled(model.log.lines.isEmpty)
             }
             .controlSize(.small).padding(.horizontal, 16).padding(.vertical, 8)
             List(Array(lines)) { line in
@@ -182,7 +183,7 @@ private struct LogView: View {
                 .listRowSeparator(.hidden)
             }
             .listStyle(.inset)
-            .overlay { if lines.isEmpty { ContentUnavailableView("Journal vide", systemImage: "doc.text") } }
+            .overlay { if lines.isEmpty { ContentUnavailableView("Log empty", systemImage: "doc.text") } }
         }
     }
 

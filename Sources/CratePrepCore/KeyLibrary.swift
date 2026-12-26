@@ -5,14 +5,14 @@ public enum RekordboxError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .notExported: "Aucune bibliothèque rekordbox sur cette clé : exporte d'abord une playlist vers elle depuis rekordbox."
-        case .unreadable(let message): "Bibliothèque rekordbox de la clé illisible (\(message))."
-        case .unknownVersion: "Le format de la bibliothèque rekordbox de cette clé n'est pas reconnu : rien n'est modifié."
-        case .playlistGone: "Cette playlist rekordbox n'existe plus sur la clé."
-        case .busy: "La bibliothèque rekordbox de la clé est occupée."
-        case .isRunning: "rekordbox est ouvert."
-        case .damaged: "La bibliothèque rekordbox de la clé semble abîmée : rien n'est modifié."
-        case .backupFailed: "La bibliothèque rekordbox de la clé n'a pas pu être sauvegardée : rien n'est modifié."
+        case .notExported: L("No rekordbox library on this drive: first export a playlist to it from rekordbox.")
+        case .unreadable(let message): L("The rekordbox library of the drive cannot be read (\(message)).")
+        case .unknownVersion: L("The format of the rekordbox library on this drive is not recognized: nothing is modified.")
+        case .playlistGone: L("This rekordbox playlist no longer exists on the drive.")
+        case .busy: L("The rekordbox library of the drive is busy.")
+        case .isRunning: L("rekordbox is open.")
+        case .damaged: L("The rekordbox library of the drive seems damaged: nothing is modified.")
+        case .backupFailed: L("The rekordbox library of the drive could not be backed up: nothing is modified.")
         }
     }
 }
@@ -28,19 +28,19 @@ struct KeyNode {
 
 struct KeyTrack {
     var id: Int
-    /// Depuis la racine de la clé : « /COM/titre.aiff ».
+    /// From the root of the drive: "/COM/title.aiff".
     var path: String
     var isAnalysed: Bool
     var hasArtwork: Bool
-    /// Ajouté par CratePrep, et non exporté par rekordbox.
+    /// Added by CratePrep, not exported by rekordbox.
     var isOurs: Bool
     var size: Int
 }
 
 struct KeyNewTrack {
-    /// Bibliothèque d'origine : la nôtre, pour ne pas désigner par erreur un morceau de celle du Mac.
+    /// Library of origin: ours, so as not to point by mistake to a track of the Mac's library.
     static let masterDatabase = 0x4352_5052
-    /// Réglage d'affichage, identique pour tous les morceaux exportés par rekordbox.
+    /// Display setting, identical for every track exported by rekordbox.
     static let contentLink = 0xC0700
 
     var id: Int
@@ -64,20 +64,20 @@ struct KeyNewTrack {
     var fileName: String { path.split(separator: "/").last.map(String.init) ?? path }
 }
 
-/// Résultat de l'analyse, dont les fichiers sont déjà sur la clé.
+/// Result of the analysis, whose files are already on the drive.
 struct KeyAnalysis {
     static let none = KeyAnalysis(path: "", tempo: 0, key: nil, date: "")
 
     var path: String
-    /// En centièmes de BPM.
+    /// In hundredths of BPM.
     var tempo: Int
     var key: String?
     var date: String
 }
 
-/// Une des deux bibliothèques de la clé. Les identifiants d'un même morceau peuvent différer de l'une à l'autre.
+/// One of the two libraries of the drive. The identifiers of the same track can differ from one to the other.
 protocol KeyLibrary: AnyObject {
-    /// Dans l'ordre d'affichage.
+    /// In display order.
     func nodes() throws -> [KeyNode]
     func tracks() throws -> [KeyTrack]
     func entries(of playlist: Int) throws -> [Int]
@@ -85,16 +85,16 @@ protocol KeyLibrary: AnyObject {
     func lastArtwork() throws -> Int
     func setArtwork(_ id: Int, path: String, of track: Int) throws
     func setAnalysis(_ analysis: KeyAnalysis, of track: Int) throws
-    /// Le fichier a été remplacé, sous le même nom.
+    /// The file was replaced, under the same name.
     func update(track: Int, size: Int, sound: Sound) throws
     func delete(track: Int) throws
-    /// Le morceau est dans une playlist, un historique, ou porte des repères.
+    /// The track is in a playlist, a history, or carries cue points.
     func isUsed(_ track: Int) throws -> Bool
     func edit(_ playlist: Int, removing: Set<Int>, appending: [Int]) throws
 }
 
 extension KeyLibrary {
-    /// Les playlists ordinaires, désignées par leurs dossiers puis leur nom. Celles que rien ne distingue sont écartées.
+    /// Ordinary playlists, identified by their folders then their name. Those that nothing tells apart are left out.
     func playlists() throws -> [(path: [String], id: Int)] {
         let children = Dictionary(grouping: try nodes(), by: \.parent)
         var result: [(path: [String], id: Int)] = [], seen: Set<Int> = []
@@ -113,7 +113,7 @@ extension KeyLibrary {
     }
 }
 
-/// Caractéristiques du son, avec les codes de rekordbox.
+/// Characteristics of the sound, with rekordbox codes.
 struct Sound: Hashable, Sendable {
     var length = 0, sampleRate = 0, bitDepth = 16, bitRate = 0, fileType = 0
 
@@ -130,13 +130,13 @@ struct Sound: Hashable, Sendable {
             bitRate = sampleRate * bitDepth * Int(format.mChannelsPerFrame) / 1000
             fileType = url.pathExtension.lowercased() == "wav" ? 11 : 12
         case kAudioFormatFLAC, kAudioFormatAppleLossless:
-            // Pour ces formats, Core Audio donne la profondeur sous forme de code.
+            // For these formats, Core Audio gives the depth as a code.
             bitDepth = [1: 16, 2: 20, 3: 24, 4: 32][format.mFormatFlags] ?? 16
             fileType = format.mFormatID == kAudioFormatFLAC ? 5 : 6
         default:
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             let measured = Double(size) * 8 / seconds / 1000
-            // La jaquette gonfle la mesure : on retient le débit usuel le plus proche.
+            // The cover inflates the measurement: keep the closest usual bitrate.
             bitRate = [96, 128, 160, 192, 224, 256, 320].min { abs(Double($0) - measured) < abs(Double($1) - measured) } ?? 0
             fileType = format.mFormatID == kAudioFormatMPEGLayer3 ? 1 : 4
         }

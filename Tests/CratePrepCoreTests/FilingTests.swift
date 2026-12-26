@@ -18,7 +18,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
-/// Tests sur de vrais fichiers audio, créés et relus par ffmpeg (ignorés s'il n'est pas installé).
+/// Tests on real audio files, created and read back by ffmpeg (skipped if it is not installed).
 @Suite(.enabled(if: ffmpeg != nil)) struct FilingTests {
     let root: URL
     let track: Track
@@ -43,7 +43,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
     func makeAudio(_ ext: String, _ codec: [String], name: String = "source") throws -> URL {
         let url = root.appendingPathComponent("\(name).\(ext)")
         try run(ffmpeg!, ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-metadata", "title=Ancien",
-                          "-metadata", "artist=Vieux", "-metadata", "comment=garde-moi"] + codec + [url.path])
+                          "-metadata", "artist=Old", "-metadata", "comment=keep-me"] + codec + [url.path])
         return url
     }
 
@@ -57,7 +57,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         try run(ffmpeg!, ["-y", "-f", "lavfi", "-i", "color=red:s=320x320", "-frames:v", "1", cover.path])
         let values = TagValues(track: track, jpegArtwork: [UInt8](try Data(contentsOf: cover)))
         var bytes = [UInt8](try Data(contentsOf: source))
-        // Deux passages : réécrire un fichier déjà traité doit donner le même résultat.
+        // Two passes: rewriting a file already processed must give the same result.
         for _ in 0..<2 { bytes = try TagWriter.tagged(bytes, values: values).bytes }
         let output = root.appendingPathComponent("out.\(ext)")
         try Data(bytes).write(to: output)
@@ -76,7 +76,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         #expect(tags["composer"] == "Quelqu'un")
         #expect(tags["date"]?.hasPrefix("2011") == true)
         #expect(tags["track"]?.hasPrefix("3") == true)
-        if ["mp3", "flac", "m4a"].contains(ext) { #expect(tags["comment"] == "garde-moi") }
+        if ["mp3", "flac", "m4a"].contains(ext) { #expect(tags["comment"] == "keep-me") }
         let streams = json["streams"] as? [[String: Any]] ?? []
         #expect(streams.contains { $0["codec_name"] as? String == "mjpeg" && $0["width"] as? Int == 320 })
 
@@ -89,7 +89,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
     @Test(arguments: [0, 2, 3, 4, 6, 7]) func refusesTruncatedFiles(_ index: Int) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let (ext, codec) = Self.formats[index]
-        guard ext != "mp3" else { return } // Un MP3 coupé reste lisible : c'est l'écart de durée qui le signale.
+        guard ext != "mp3" else { return } // A truncated MP3 remains readable: the duration gap is what reveals it.
         let source = try makeAudio(ext, codec)
         let data = try Data(contentsOf: source)
         try data.prefix(data.count * 6 / 10).write(to: source)
@@ -107,8 +107,8 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         let target = root.appendingPathComponent("usb")
         let filer = Filer(findsCovers: false)
         #expect(try await filer.file(disguised, track: track, into: target, trashOriginal: false) == "Beyoncé - Été _ Hiver.flac")
-        // Même nom mais contenu différent : les deux sont gardés.
-        let other = try makeAudio("flac", ["-c:a", "flac", "-t", "2"], name: "autre")
+        // Same name but different content: both are kept.
+        let other = try makeAudio("flac", ["-c:a", "flac", "-t", "2"], name: "other")
         #expect(try await filer.file(other, track: track, into: target, trashOriginal: false) == "Beyoncé - Été _ Hiver (2).flac")
         #expect(FileManager.default.fileExists(atPath: other.path))
     }
@@ -126,17 +126,17 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
     @Test func survivesUnusualFiles() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let values = TagValues(track: track, jpegArtwork: nil)
-        // WAV écrit en flux, sans taille.
+        // WAV written as a stream, without a size.
         var wav = [UInt8](try Data(contentsOf: makeAudio("wav", ["-c:a", "pcm_s16le"])))
         let position = try #require(Data(wav).range(of: Data("data".utf8))).lowerBound
         wav.replaceSubrange(position + 4..<position + 8, with: [0xFF, 0xFF, 0xFF, 0xFF])
         let output = root.appendingPathComponent("flux.wav")
         try Data(TagWriter.tagged(wav, values: values).bytes).write(to: output)
         try AudioScanner.verifyPlayable(output)
-        // M4A dont la boîte « meta » est vide.
+        // M4A whose "meta" box is empty.
         let m4a = MP4.box("ftyp", .code("M4A ") + [0, 0, 0, 0]) + MP4.box("moov", MP4.box("udta", MP4.box("meta", []))) + MP4.box("mdat", [1])
         #expect(try TagWriter.tagged(m4a, values: values).format == .m4a)
-        // Identifiant hérité d'iTunes : le BPM qui suit est conservé.
+        // Identifier inherited from iTunes: the BPM that follows is kept.
         let frames = [UInt8].code("TS2 ") + .be32(2) + [0, 0, 0, 65] + .code("TBPM") + .be32(4) + [0, 0, 0] + .code("128")
         let tag = [UInt8].code("ID3") + [3, 0, 0] + .syncsafe(frames.count) + frames
         #expect(ID3.parse(tag).map(\.id) == ["TBPM"])
@@ -154,12 +154,12 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
 
     @Test func destinationSurvivesRoundTrip() throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let folder = root.appendingPathComponent("Pas encore/créé")
+        let folder = root.appendingPathComponent("Not yet/créé")
         let destination = try #require(Destination(folder: folder))
         #expect(destination.resolve()?.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path)
     }
 
-    /// Sans perte, le son doit être identique au bit près après conversion.
+    /// Without loss, the sound must be bit-for-bit identical after conversion.
     @Test(arguments: [("flac", "s16", AudioFormat.aiff), ("flac", "s32", .aiff), ("flac", "s16", .wav), ("aiff", "", .flac), ("wav", "", .aiff)])
     func convertsLosslessly(_ ext: String, _ depth: String, _ target: AudioFormat) throws {
         defer { try? FileManager.default.removeItem(at: root) }
@@ -197,9 +197,20 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
                                          rules: ConversionRules(formats: [.aiff]), replacing: usb.appendingPathComponent(name))
         #expect(again == name)
         #expect(try FileManager.default.contentsOfDirectory(atPath: usb.path) == [name])
-        // Un format voulu n'est jamais converti, ni un format avec perte vers un format sans perte.
+        // A wanted format is never converted, nor a lossy format to a lossless one.
         #expect(AudioConverter.target(for: .mp3, preferences: [.aiff, .mp3]) == nil)
         #expect(AudioConverter.target(for: .mp3, preferences: [.aiff]) == nil)
+    }
+
+    /// An ALAC is lossless: it becomes AIFF, never MP3.
+    @Test func convertsALACWithoutLoss() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let alac = try makeAudio("m4a", ["-c:a", "alac"]), usb = root.appendingPathComponent("usb"), filer = Filer(findsCovers: false)
+        let hash = try audioHash(alac)
+        let name = try await filer.file(alac, track: track, into: usb, trashOriginal: false, rules: ConversionRules(formats: [.mp3, .aiff]))
+        #expect(name == "Beyoncé - Été _ Hiver.aiff")
+        #expect(try audioHash(usb.appendingPathComponent(name)) == hash)
+        #expect(AudioConverter.target(for: .m4a, isALAC: true, preferences: [.mp3]) == nil)
     }
 
     @Test func normalizesCovers() throws {
@@ -214,7 +225,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         }
     }
 
-    /// 96 kHz et 24 bits ramenés à ce que toutes les platines lisent ; un fichier déjà léger reste intact.
+    /// 96 kHz and 24-bit reduced to what every player reads; a file that is already light stays intact.
     @Test(arguments: [("aiff", 96_000, 48_000), ("wav", 88_200, 44_100), ("flac", 96_000, 48_000)])
     func lightensHeavyFiles(_ ext: String, _ rate: Int, _ expected: Int) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
@@ -230,14 +241,14 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         #expect(try !AudioConverter.exceeds(output, .compatible))
         let bytes = [UInt8](try Data(contentsOf: output))
         if ext == "aiff" { #expect(bytes.code(8) == "AIFF") }
-        // PCM ordinaire, et non « extensible ».
+        // Ordinary PCM, not "extensible".
         if ext == "wav" { #expect(bytes.code(12) == "fmt " && bytes[16] == 16 && bytes[20] == 1 && bytes[21] == 0) }
     }
 
     @Test func spotsInflatedMP3() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         guard AudioConverter.mp3Encoder != nil else { return }
-        // Un bruit blanc remplit tout le spectre, comme un morceau très chargé.
+        // White noise fills the whole spectrum, like a very dense track.
         let noise = root.appendingPathComponent("bruit.wav"), genuine = root.appendingPathComponent("vrai.flac")
         _ = try run(ffmpeg!, ["-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=d=12:r=44100:a=0.3", "-ac", "2", noise.path])
         _ = try run(ffmpeg!, ["-v", "error", "-y", "-i", noise.path, genuine.path])
@@ -247,7 +258,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
             _ = try run(ffmpeg!, ["-v", "error", "-y", "-i", noise.path, "-c:a", "libmp3lame", "-b:a", "\(bitrate)k", mp3.path])
             _ = try run(ffmpeg!, ["-v", "error", "-y", "-i", mp3.path, "-ar", "48000", fake.path])
             #expect(SpectrumCheck.fakeLossless(fake)?.contains("\(bitrate) kbps") == true)
-            // Un vrai MP3 n'a rien à cacher.
+            // A real MP3 has nothing to hide.
             #expect(SpectrumCheck.fakeLossless(mp3) == nil)
         }
     }
@@ -276,7 +287,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
             var report = await FileInspector.inspect(output, fileName: "x")
             #expect(report?.isDamaged == false && report?.hasCover == hasCover)
             #expect(report?.isLossless == !["libmp3lame", "aac"].contains(codec[1]))
-            // Coupé en route.
+            // Cut off along the way.
             try Data(bytes.prefix(bytes.count * 6 / 10)).write(to: output)
             report = await FileInspector.inspect(output, fileName: "x")
             #expect(ext == "mp3" || report?.isDamaged == true)
@@ -298,7 +309,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         try await filer.restore(trashed, as: old, replacing: new, in: usb)
         #expect(try audioHash(usb.appendingPathComponent(old)) == hash)
         #expect(try FileManager.default.contentsOfDirectory(atPath: usb.path) == [old])
-        // La corbeille ne contient plus l'ancien : une seconde annulation ne casse rien.
+        // The Trash no longer contains the old file: a second undo breaks nothing.
         await #expect(throws: FilingError.self) { try await filer.restore(trashed, as: old, replacing: new, in: usb) }
         #expect(try audioHash(usb.appendingPathComponent(old)) == hash)
     }
@@ -307,7 +318,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
     func measuresSilences(_ ext: String, _ codec: [String]) throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("silence.\(ext)")
-        // 4 s de blanc, 3 s de son, 7,5 s de blanc.
+        // 4 s of silence, 3 s of sound, 7.5 s of silence.
         try run(ffmpeg!, ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-af", "adelay=4000:all=1,apad=pad_dur=7.5"] + codec + [url.path])
         let found = try FileInspector.silences(url)
         #expect(abs(found.leading - 4) < 0.3 && abs(found.trailing - 7.5) < 0.3)
@@ -322,7 +333,7 @@ private func run(_ tool: String, _ arguments: [String]) throws -> String {
         #expect(KeyDisk.label("--rf /") == "RF")
     }
 
-    /// Lecture seule : ce test n'appelle jamais l'effacement.
+    /// Read-only: this test never calls the erasing.
     @Test func systemDiskIsNotErasable() {
         #expect(KeyDisk(volume: URL(fileURLWithPath: "/"))?.isErasable != true)
     }

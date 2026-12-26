@@ -40,7 +40,7 @@ import Testing
     }
     func verdict(_ a: Track, _ b: Track) -> String {
         let one = ComparableTrack(a).compare(to: ComparableTrack(b)), two = ComparableTrack(b).compare(to: ComparableTrack(a))
-        // Le résultat ne doit pas dépendre de l'ordre des playlists.
+        // The result must not depend on the order of the playlists.
         #expect(String("\(one)".prefix(4)) == String("\(two)".prefix(4)))
         return switch one { case .same: "same"; case .doubt: "doubt"; case .different: "different" }
     }
@@ -56,14 +56,14 @@ import Testing
         ("Song (Tiësto Remix)", "X Band", 200, "Song (Tiesto Remix)", "Tiësto", 200, "doubt"),
         ("Song", "X Band", 200, "Song (Tiësto Remix)", "X Band", 330, "different"),
         ("Song (Guetta Remix)", "X Band", 200, "Song (Tiësto Remix)", "X Band", 330, "different"),
-        ("Titanium", "David Guetta", 245, "Titanium", "Autre Groupe", 245, "different"),
+        ("Titanium", "David Guetta", 245, "Titanium", "Other Band", 245, "different"),
         ("Hello", "Adele", 245, "Goodbye", "Adele", 245, "different"),
     ]) func comparesTracks(_ t1: String, _ a1: String, _ d1: Double, _ t2: String, _ a2: String, _ d2: Double, _ expected: String) {
         #expect(verdict(track("1", t1, a1, d1), track("deezer:1", t2, a2, d2)) == expected)
     }
 
     @Test func isrcWins() {
-        #expect(verdict(track("1", "A", isrc: "FR1"), track("2", "Tout autre titre", "X", 90, isrc: "fr1")) == "same")
+        #expect(verdict(track("1", "A", isrc: "FR1"), track("2", "Another title", "X", 90, isrc: "fr1")) == "same")
         #expect(verdict(track("1", "Song", "X", nil), track("2", "Song", "X", 90)) == "doubt")
     }
 
@@ -84,23 +84,23 @@ import Testing
         let second = PlaylistMerger.merge([a, b], decisions: [.init("1", "2", keep: "2")])
         #expect(second.entries.map(\.id) == ["2"] && second.entries[0].members == ["1"] && second.doubts.isEmpty)
         #expect(second.entries[0].track.duration == 200)
-        // Une fusion automatique peut aussi être annulée.
+        // An automatic merge can also be undone.
         let c = source("c", [track("3", "Song", "X", 320)])
         #expect(PlaylistMerger.merge([a, c], decisions: []).entries.count == 1)
         #expect(PlaylistMerger.merge([a, c], decisions: [.init("1", "3", keep: nil)]).entries.count == 2)
     }
 
     @Test func progressSurvivesSync() {
-        let a = source("a", [track("1", "Song")]), b = source("b", [track("2", "Song"), track("4", "Autre")])
+        let a = source("a", [track("1", "Song")]), b = source("b", [track("2", "Song"), track("4", "Other")])
         var master = Playlist(id: "m", url: nil, name: "M", curator: nil, announcedCount: nil, entries: PlaylistMerger.merge([a, b], decisions: []).entries)
         master.entries[0].state = .done(fileName: "x.mp3")
         let old = master.entries
-        // Le morceau quitte la première playlist : son double garde le fichier déjà rangé.
+        // The track leaves the first playlist: its duplicate keeps the file already filed.
         master.entries = PlaylistMerger.merge([source("a", [track("9", "Neuf")]), b], decisions: []).entries
         master.inheritProgress(from: old)
         #expect(master.entries.map(\.id) == ["9", "2", "4"])
         #expect(master.entries.map(\.state) == [.missing, .done(fileName: "x.mp3"), .missing])
-        // Deux morceaux séparés ne se partagent pas le même fichier.
+        // Two separated tracks do not share the same file.
         master.entries = PlaylistMerger.merge([a, b], decisions: [.init("1", "2", keep: nil)]).entries
         master.inheritProgress(from: old)
         #expect(master.entries.map(\.state) == [.done(fileName: "x.mp3"), .missing, .missing])
@@ -113,7 +113,7 @@ import Testing
     }
 
     @Test func mergesLargePlaylistsQuickly() {
-        // Mots tirés d'une suite fixe, pour des titres variés mais reproductibles.
+        // Words drawn from a fixed sequence, for titles that are varied but reproducible.
         func word(_ seed: Int) -> String {
             var value = seed &* 7919 &+ 104_729
             return String((0..<7).map { _ in value = (value &* 48271) % 2_147_483_647; return Character(UnicodeScalar(97 + UInt8(value % 26))) })
@@ -124,11 +124,11 @@ import Testing
         let start = Date()
         #expect(PlaylistMerger.merge([many("a"), many("b")], decisions: []).entries.count == 500)
         #expect(Date().timeIntervalSince(start) < 20)
-        print("fusion 2 x 500 :", Date().timeIntervalSince(start))
+        print("merge 2 x 500:", Date().timeIntervalSince(start))
     }
 }
 
-/// Lecture de vraies playlists : `CRATEPREP_LIVE=1 swift test --filter LiveTests`.
+/// Reads real playlists: `CRATEPREP_LIVE=1 swift test --filter LiveTests`.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["CRATEPREP_LIVE"] != nil)) struct LiveTests {
     @Test(arguments: ["https://www.deezer.com/playlist/1111141961", "https://open.spotify.com/playlist/37i9dQZF1DX4o1oenSJRJd"])
     func reads(_ text: String) async throws {

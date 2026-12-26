@@ -5,35 +5,35 @@ public enum KeyDiskError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .notErasable: "Ce disque ne peut pas être formaté depuis CratePrep."
-        case .changed: "Ce n'est plus la même clé. Rien n'a été effacé."
-        case .notRenamed(let message): "Le nom n'a pas pu être changé. \(message)"
-        case .failed(let message): "Le formatage a échoué. \(message)"
+        case .notErasable: L("This disk cannot be formatted from CratePrep.")
+        case .changed: L("This is no longer the same drive. Nothing was erased.")
+        case .notRenamed(let message): L("The name could not be changed. \(message)")
+        case .failed(let message): L("Formatting failed. \(message)")
         }
     }
 }
 
-/// Le disque physique derrière un volume.
+/// The physical disk behind a volume.
 public struct KeyDisk: Hashable, Sendable {
     /// `disk4`
     public var identifier: String
     public var size: Int64
-    /// « MS-DOS FAT32 », « ExFAT », « APFS »…
+    /// "MS-DOS FAT32", "ExFAT", "APFS"…
     public var fileSystem: String
     public var usesMBR: Bool
     public var isFAT32: Bool
-    /// Tous les volumes du disque : ils seraient effacés ensemble.
+    /// All the volumes of the disk: they would be erased together.
     public var volumes: [String]
     public var isErasable: Bool
     var volumeUUID: String?
 
-    /// Lisible sur toutes les platines.
+    /// Readable by every player.
     public var isCompatible: Bool { isFAT32 && usesMBR }
 
-    /// Ce qu'on sait du disque d'un volume, `nil` s'il a disparu.
+    /// What is known about the disk of a volume, `nil` if it has disappeared.
     public init?(volume: URL) {
         guard let info = Self.info(volume.path), var whole = info["ParentWholeDisk"] as? String else { return nil }
-        // Un volume APFS vit dans un disque virtuel : le vrai est celui de son conteneur.
+        // An APFS volume lives in a virtual disk: the real one is that of its container.
         if let store = (info["APFSPhysicalStores"] as? [[String: Any]])?.first?["APFSPhysicalStore"] as? String {
             guard let physical = Self.info(store)?["ParentWholeDisk"] as? String else { return nil }
             whole = physical
@@ -41,7 +41,7 @@ public struct KeyDisk: Hashable, Sendable {
         guard let disk = Self.info(whole) else { return nil }
         identifier = whole
         size = (disk["TotalSize"] as? NSNumber)?.int64Value ?? 0
-        fileSystem = info["FilesystemName"] as? String ?? info["FilesystemType"] as? String ?? "Format inconnu"
+        fileSystem = info["FilesystemName"] as? String ?? info["FilesystemType"] as? String ?? L("Unknown format")
         isFAT32 = (info["FilesystemName"] as? String)?.contains("FAT32") == true
         usesMBR = disk["Content"] as? String == "FDisk_partition_scheme"
         volumeUUID = info["VolumeUUID"] as? String
@@ -50,18 +50,18 @@ public struct KeyDisk: Hashable, Sendable {
         let system = Self.info("/")
         let systemDisks = [system?["ParentWholeDisk"] as? String]
             + ((system?["APFSPhysicalStores"] as? [[String: Any]]) ?? []).map { ($0["APFSPhysicalStore"] as? String).flatMap { Self.info($0)?["ParentWholeDisk"] as? String } }
-        // FAT32 s'arrête à 2 To avec cette table de partition.
+        // FAT32 stops at 2 TB with this partition table.
         isErasable = flag("Internal") == false && flag("WritableMedia") == true && flag("RemovableMediaOrExternalDevice") == true
             && !systemDisks.contains(whole) && size > 64_000_000 && size <= 2_199_023_255_552
     }
 
-    /// Efface tout le disque et y crée un seul volume FAT32, avec la table de partition que lisent les platines. Renvoie le nouveau volume.
-    /// - `volume` : là où il est monté ; il est relu juste avant, pour ne jamais effacer un disque branché entre-temps.
+    /// Erases the whole disk and creates a single FAT32 volume on it, with the partition table that players read. Returns the new volume.
+    /// - `volume`: where it is mounted; it is read again just before, so as never to erase a disk plugged in meanwhile.
     public func erase(volume: URL, named name: String) throws -> URL {
         guard let now = KeyDisk(volume: volume), now == self else { throw KeyDiskError.changed }
         guard isErasable else { throw KeyDiskError.notErasable }
         let label = Self.label(name)
-        guard !label.isEmpty else { throw KeyDiskError.failed("Le nom est vide.") }
+        guard !label.isEmpty else { throw KeyDiskError.failed(L("The name is empty.")) }
         let (status, output) = try Self.run(["eraseDisk", "MS-DOS FAT32", label, "MBRFormat", identifier])
         guard status == 0 else {
             let reason = String(decoding: output, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
@@ -73,14 +73,14 @@ public struct KeyDisk: Hashable, Sendable {
             }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        throw KeyDiskError.failed("La clé est formatée, mais macOS ne l'a pas remontée. Débranche-la puis rebranche-la.")
+        throw KeyDiskError.failed(L("The drive is formatted, but macOS did not mount it again. Unplug it, then plug it back in."))
     }
 
-    /// Change le nom du volume sans toucher aux fichiers. Renvoie là où il est monté ensuite.
+    /// Changes the name of the volume without touching the files. Returns where it is mounted afterwards.
     public func rename(volume: URL, to name: String) throws -> URL {
         guard let now = KeyDisk(volume: volume), now == self else { throw KeyDiskError.changed }
         let new = self.name(for: name)
-        guard !new.isEmpty else { throw KeyDiskError.notRenamed("Le nom est vide.") }
+        guard !new.isEmpty else { throw KeyDiskError.notRenamed(L("The name is empty.")) }
         let (status, output) = try Self.run(["rename", volume.path, new])
         guard status == 0 else {
             throw KeyDiskError.notRenamed(String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -94,14 +94,14 @@ public struct KeyDisk: Hashable, Sendable {
         return URL(fileURLWithPath: "/Volumes/\(new)", isDirectory: true)
     }
 
-    /// Le nom tel que ce disque peut le porter.
+    /// The name as this disk can carry it.
     public func name(for name: String) -> String {
         fileSystem.hasPrefix("MS-DOS") ? Self.label(name) : FileNaming.sanitize(name, maxLength: fileSystem == "ExFAT" ? 11 : 60)
     }
 
-    /// Nom valide en FAT32 : 11 caractères au plus, majuscules sans accent.
+    /// Name valid on FAT32: 11 characters at most, uppercase without accents.
     public static func label(_ name: String) -> String {
-        let plain = name.folding(options: [.diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "fr_FR")).uppercased()
+        let plain = name.folding(options: [.diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US")).uppercased()
         let kept = plain.unicodeScalars.map { scalar -> Character in
             scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || " -_".unicodeScalars.contains(scalar)) ? Character(scalar) : " "
         }
@@ -141,7 +141,7 @@ public struct KeyDisk: Hashable, Sendable {
     }
 }
 
-/// Ce qui occupe une clé.
+/// What takes up space on a drive.
 public struct KeyUsage: Equatable, Sendable {
     public struct Part: Identifiable, Equatable, Sendable {
         public enum Kind: Hashable, Sendable { case playlist(String), otherMusic, rekordbox, trash, other }
@@ -153,17 +153,17 @@ public struct KeyUsage: Equatable, Sendable {
 
     public var total: Int64
     public var free: Int64
-    /// Sans les catégories vides.
+    /// Without the empty categories.
     public var parts: [Part]
 
-    /// `folders` : le dossier de chaque playlist.
+    /// `folders`: the folder of each playlist.
     public init?(volume: URL, folders: [(id: String, name: String, url: URL)]) {
         let root = URL(fileURLWithPath: Self.realPath(volume), isDirectory: true)
         guard let space = try? URL(fileURLWithPath: root.path).resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey]),
               let total = space.volumeTotalCapacity, let free = space.volumeAvailableCapacity else { return nil }
         self.total = Int64(total)
         self.free = Int64(free)
-        // Le dossier le plus précis d'abord, si l'un en contient un autre.
+        // The most specific folder first, if one contains another.
         let places = folders.map { (id: $0.id, path: Self.realPath($0.url) + "/") }.sorted { $0.path.count > $1.path.count }
         var bytes: [Part.Kind: Int64] = [:]
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey]
@@ -175,10 +175,10 @@ public struct KeyUsage: Equatable, Sendable {
                 else if let place = places.first(where: { path.hasPrefix($0.path) }) { .playlist(place.id) }
                 else if inside.hasPrefix("PIONEER/") { .rekordbox }
                 else if AudioFormat.knownExtensions.contains(url.pathExtension.lowercased()) { .otherMusic } else { .other }
-            // En FAT32, macOS annonce parfois une taille allouée nulle.
+            // On FAT32, macOS sometimes announces a zero allocated size.
             bytes[kind, default: 0] += Int64(max(values.totalFileAllocatedSize ?? 0, values.fileSize ?? 0))
         }
-        // Ce que le système de fichiers garde pour lui compte dans « Autre ».
+        // What the file system keeps for itself counts as "Other".
         bytes[.other] = nil
         let known: Int64 = bytes.values.reduce(0, +)
         bytes[.other] = max(0, self.total - self.free - known)
@@ -187,12 +187,12 @@ public struct KeyUsage: Equatable, Sendable {
         for folder in folders where seen.insert(folder.id).inserted {
             parts.append(Part(kind: .playlist(folder.id), name: folder.name, bytes: bytes[.playlist(folder.id)] ?? 0))
         }
-        let common: [(Part.Kind, String)] = [(.otherMusic, "Autres musiques"), (.rekordbox, "rekordbox"), (.trash, "Corbeille"), (.other, "Autre")]
+        let common: [(Part.Kind, String)] = [(.otherMusic, L("Other music")), (.rekordbox, "rekordbox"), (.trash, L("Trash")), (.other, L("Other"))]
         for (kind, name) in common { parts.append(Part(kind: kind, name: name, bytes: bytes[kind] ?? 0)) }
         self.parts = parts.filter { $0.bytes > 0 }
     }
 
-    /// Le chemin tel que l'énumération le rend, sans lien symbolique.
+    /// The path as the enumeration returns it, without symbolic links.
     private static func realPath(_ url: URL) -> String {
         guard let path = realpath(url.path, nil) else { return url.path }
         defer { Darwin.free(path) }

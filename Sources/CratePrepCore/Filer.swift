@@ -5,46 +5,46 @@ public enum FilingError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .sourceMissing: "Le fichier d'origine a disparu."
-        case .notEnoughSpace: "Plus assez de place dans le dossier de destination."
-        case .artworkUnavailable: "Jaquette impossible à télécharger. Vérifie ta connexion, puis réessaie."
-        case .conversionFailed: "La conversion du fichier a échoué."
-        case .trashEmptied: "L'ancien fichier n'est plus dans la corbeille."
-        case .nameTaken: "Un autre fichier a pris le nom de l'ancien."
-        case .copyMismatch: "La copie ne correspond pas à l'original. Vérifie la clé."
+        case .sourceMissing: L("The original file has disappeared.")
+        case .notEnoughSpace: L("Not enough space left in the destination folder.")
+        case .artworkUnavailable: L("The cover could not be downloaded. Check your connection, then try again.")
+        case .conversionFailed: L("The file could not be converted.")
+        case .trashEmptied: L("The old file is no longer in the Trash.")
+        case .nameTaken: L("Another file has taken the name of the old one.")
+        case .copyMismatch: L("The copy does not match the original. Check the drive.")
         }
     }
 }
 
-/// Ajoute les métadonnées puis range les fichiers, un par un.
+/// Adds the metadata then files the tracks, one by one.
 public actor Filer {
     private let artwork: ArtworkFinder?
 
-    /// `findsCovers` à `false` évite tout accès au réseau.
+    /// `findsCovers` set to `false` avoids any network access.
     public init(session: URLSession = .shared, findsCovers: Bool = true) {
         artwork = findsCovers ? ArtworkFinder(session: session) : nil
     }
 
-    /// Range un fichier et renvoie son nom final. L'original n'est mis à la corbeille qu'après relecture de la copie.
-    /// - `rules` : format et qualité voulus. Par défaut, rien n'est converti.
-    /// - `permanently` : supprime l'original au lieu de le mettre à la corbeille.
-    /// - `replacing` : fichier déjà rangé que celui-ci remplace ; il part à la corbeille. Ce peut être `source` lui-même, pour le refaire.
-    /// - `note` : reçoit ce qui mérite d'être écrit dans le journal.
+    /// Files a track and returns its final name. The original is moved to the Trash only after the copy has been read back.
+    /// - `rules`: wanted format and quality. By default, nothing is converted.
+    /// - `permanently`: deletes the original instead of moving it to the Trash.
+    /// - `replacing`: filed file that this one replaces; it goes to the Trash. It can be `source` itself, to rebuild it.
+    /// - `note`: receives what deserves to be written to the log.
     public func file(_ source: URL, track: Track, into folder: URL, trashOriginal: Bool, permanently: Bool = false, rules: ConversionRules = ConversionRules(),
                      replacing old: URL? = nil, note: @Sendable (String) -> Void = { _ in },
                      trashed: @Sendable (URL) -> Void = { _ in }) async throws -> String {
         let manager = FileManager.default
         guard manager.fileExists(atPath: source.path) else { throw FilingError.sourceMissing }
         let rebuild = old?.standardizedFileURL == source.standardizedFileURL
-        // Déjà au bon endroit : rien à copier.
+        // Already in the right place: nothing to copy.
         let root = folder.resolvingSymlinksInPath().path + "/", sourcePath = source.resolvingSymlinksInPath().path
         if !rebuild, sourcePath.hasPrefix(root) { return String(sourcePath.dropFirst(root.count)) }
         var original = [UInt8](try Data(contentsOf: source))
-        // Le contrôle passe avant tout : un fichier tronqué ne doit pas remplacer un bon téléchargement.
+        // The check comes first: a truncated file must not replace a good download.
         guard let found = AudioFormat.detect(original) else { throw TagError.unsupported }
         let cover = try await artwork?.cover(for: track)
-        if let cover { note("jaquette trouvée via \(cover.source)") } else { note("aucune jaquette trouvée") }
-        // L'extension peut mentir, et la conversion s'y fie.
+        if let cover { note(L("cover found via \(cover.source)")) } else { note(L("no cover found")) }
+        // The extension can lie, and the conversion relies on it.
         let input = manager.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(found.fileExtension)")
         defer { try? manager.removeItem(at: input) }
         try Data(original).write(to: input)
@@ -56,7 +56,7 @@ public actor Filer {
             let before = original.count
             original = [UInt8](try Data(contentsOf: converted))
             let sizes = [before, original.count].map { Int64($0).formatted(.byteCount(style: .file)) }
-            note("converti de \(found.fileExtension.uppercased()) (\(sizes[0])) en \((target ?? found).fileExtension.uppercased()) (\(sizes[1]))")
+            note(L("converted from \(found.fileExtension.uppercased()) (\(sizes[0])) to \((target ?? found).fileExtension.uppercased()) (\(sizes[1]))"))
         }
         let (bytes, format) = try TagWriter.tagged(original, values: TagValues(track: track, jpegArtwork: cover?.jpeg))
 
@@ -102,7 +102,7 @@ public actor Filer {
         }
     }
 
-    /// Annule un remplacement : l'ancien fichier sort de la corbeille, le nouveau y va.
+    /// Undoes a replacement: the old file comes out of the Trash, the new one goes in.
     public func restore(_ trashed: URL, as oldName: String, replacing newName: String, in folder: URL) throws {
         let manager = FileManager.default
         guard manager.fileExists(atPath: trashed.path) else { throw FilingError.trashEmptied }
@@ -122,7 +122,7 @@ public actor Filer {
         return result as URL?
     }
 
-    /// Si la corbeille refuse, l'original reste en place : rien n'est perdu.
+    /// If the Trash refuses, the original stays in place: nothing is lost.
     private static func discard(_ url: URL, _ permanently: Bool) {
         if permanently { try? FileManager.default.removeItem(at: url) } else { try? FileManager.default.trashItem(at: url, resultingItemURL: nil) }
     }
@@ -132,7 +132,7 @@ public actor Filer {
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
         try handle.write(contentsOf: Data(bytes))
-        // Force l'écriture sur la clé, et pas seulement dans son cache.
+        // Forces the write to the drive, not only to its cache.
         if fcntl(handle.fileDescriptor, F_FULLFSYNC) == -1 { try handle.synchronize() }
     }
 
@@ -143,7 +143,7 @@ public actor Filer {
         return try handle.readToEnd() ?? Data()
     }
 
-    /// Ne remplace jamais un fichier existant.
+    /// Never replaces an existing file.
     private static func freeName(for track: Track, extension ext: String, in folder: URL) -> URL {
         let name = FileNaming.fileName(for: track, extension: ext)
         let stem = (name as NSString).deletingPathExtension
@@ -156,7 +156,7 @@ public actor Filer {
         return url
     }
 
-    /// En FAT32, macOS range les attributs étendus dans des fichiers « ._ » que les platines affichent comme des morceaux.
+    /// On FAT32, macOS stores extended attributes in "._" files that players display as tracks.
     static func removeSidecars(of urls: [URL]) {
         for url in urls {
             for name in ["com.apple.provenance", "com.apple.quarantine"] { removexattr(url.path, name, 0) }

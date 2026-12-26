@@ -5,8 +5,8 @@ public enum MirrorError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unreadable: "Le contenu à copier n'a pas pu être lu en entier."
-        case .notEnoughSpace(let bytes): "Il manque \(bytes.formatted(.byteCount(style: .file))) à destination."
+        case .unreadable: L("The content to copy could not be read in full.")
+        case .notEnoughSpace(let bytes): L("\(bytes.formatted(.byteCount(style: .file))) more is needed at the destination.")
         }
     }
 }
@@ -14,18 +14,20 @@ public enum MirrorError: LocalizedError {
 public struct MirrorResult: Sendable, Equatable {
     public var copied = 0
     public var bytes: Int64 = 0
-    /// Fichiers disparus de la clé, mis de côté dans la sauvegarde.
+    /// Files that disappeared from the drive, set aside in the backup.
     public var retired = 0
-    /// Disparitions trop nombreuses pour être suivies sans confirmation.
+    /// Too many disappearances to be followed without confirmation.
     public var suspicious = 0
-    /// Fichiers modifiés pendant la copie, repris la prochaine fois.
+    /// Files modified during the copy, picked up again next time.
     public var postponed = 0
 }
 
-/// Copie une clé vers un dossier, dans un seul sens. Rien n'est jamais supprimé de la sauvegarde :
-/// ce qui a disparu de la clé, ou gênait la copie, va dans « Fichiers retirés ».
+/// Copies a drive to a folder, in one direction only. Nothing is ever deleted from the backup:
+/// what disappeared from the drive, or got in the way of the copy, goes to "Removed files".
 public enum FolderMirror {
-    public static let retiredFolder = "Fichiers retirés"
+    public static let retiredFolder = "Removed files"
+    /// Its name in versions of the app that were only in French.
+    private static let formerRetiredFolder = "Fichiers retirés"
 
     struct Record: Codable, Equatable {
         var size: Int64
@@ -33,9 +35,9 @@ public enum FolderMirror {
     }
 
     private static let ignored: Set<String> = [".DS_Store", ".Trashes", ".Trash", ".Spotlight-V100", ".fseventsd", ".TemporaryItems",
-                                               ".DocumentRevisions-V100", ".apdisk", "System Volume Information", "$RECYCLE.BIN", retiredFolder]
+                                               ".DocumentRevisions-V100", ".apdisk", "System Volume Information", "$RECYCLE.BIN", retiredFolder, formerRetiredFolder]
 
-    /// `manifest` retient ce qui a été copié : c'est ce qui distingue nos fichiers de ceux qui étaient déjà là.
+    /// `manifest` remembers what was copied: this is what tells our files from those that were already there.
     public static func sync(from source: URL, to target: URL, manifest: URL, allowsMassRemoval: Bool = false,
                             progress: (_ fraction: Double, _ name: String) -> Void = { _, _ in }) throws -> MirrorResult {
         let manager = FileManager.default
@@ -48,6 +50,7 @@ public enum FolderMirror {
 
         let files = try list(source)
         try manager.createDirectory(at: target, withIntermediateDirectories: true)
+        _ = LegacyFolder.moved(retiredFolder, formerly: formerRetiredFolder, in: target)
         for folder in Set(files.keys.map { ($0 as NSString).deletingLastPathComponent }) {
             let url = folder.isEmpty ? target : target.appendingPathComponent(folder)
             for name in (try? manager.contentsOfDirectory(atPath: url.path)) ?? [] where name.hasPrefix(".crateprep-") && name.hasSuffix(".tmp") {
@@ -60,7 +63,7 @@ public enum FolderMirror {
         for (path, record) in files {
             let there = size(of: target.appendingPathComponent(path))
             if records[path] == record, there == record.size { continue }
-            // Copié à la main, registre perdu, ou simple changement de date (heure d'été sur FAT32) : inutile de recommencer.
+            // Copied by hand, lost register, or a mere date change (daylight saving time on FAT32): no need to start over.
             if there == record.size,
                manager.contentsEqual(atPath: source.appendingPathComponent(path).path, andPath: target.appendingPathComponent(path).path) {
                 records[path] = record
@@ -75,7 +78,7 @@ public enum FolderMirror {
             let old = size(of: target.appendingPathComponent(file.path))
             return old != nil && old == records[file.path]?.size ? sum + old! : sum
         }
-        // La copie précède la suppression de l'ancien fichier : il faut de la place pour les deux.
+        // The copy precedes the deletion of the old file: there must be room for both.
         let needed = max(0, total - reclaimed) + (toCopy.map(\.record.size).max() ?? 0) + 20_000_000
         if let free = (try? target.resourceValues(forKeys: keys))?.volumeAvailableCapacity, free > 0, Int64(free) < needed {
             throw MirrorError.notEnoughSpace(needed - Int64(free))
@@ -90,7 +93,7 @@ public enum FolderMirror {
             do {
                 try manager.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let written = try copy(from, to: partial) { progress(Double(done + $0) / Double(max(total, 1)), (path as NSString).lastPathComponent) }
-                // rekordbox ou l'app a pu écrire pendant la lecture.
+                // rekordbox or the app may have written during the read.
                 guard written == record.size, self.record(of: from) == record else {
                     try? manager.removeItem(at: partial)
                     result.postponed += 1
@@ -115,7 +118,7 @@ public enum FolderMirror {
 
         guard manager.fileExists(atPath: source.path) else { throw MirrorError.unreadable }
         let gone = records.keys.filter { files[$0] == nil }.sorted()
-        // Une clé vidée ou abîmée ne doit pas vider aussi la sauvegarde.
+        // An emptied or damaged drive must not empty the backup too.
         if !allowsMassRemoval, gone.count > max(20, records.count / 5) {
             result.suspicious = gone.count
         } else {
@@ -138,7 +141,7 @@ public enum FolderMirror {
         let base = root.resolvingSymlinksInPath()
         guard FileManager.default.fileExists(atPath: base.path),
               let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: keys, errorHandler: { url, _ in
-                  // Des dossiers système de la clé sont toujours interdits.
+                  // Some system folders of the drive are always off limits.
                   if !ignored.contains(url.lastPathComponent) { failure = true }
                   return true
               }) else { throw MirrorError.unreadable }
@@ -159,7 +162,7 @@ public enum FolderMirror {
     }
 
     private static func record(of url: URL) -> Record? {
-        // Un nouvel objet URL ne garde aucune valeur en cache.
+        // A new URL object keeps no cached value.
         guard let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
         return Record(size: Int64(values.fileSize ?? 0), modified: values.contentModificationDate ?? .distantPast)
     }

@@ -1,24 +1,24 @@
 import Foundation
 
-/// Un dossier public sur Soulseek. slskd refuse de démarrer si deux dossiers partagés portent le même nom.
+/// A public folder on Soulseek. slskd refuses to start if two shared folders have the same name.
 public struct SharedFolder: Hashable, Sendable {
-    /// Nom montré aux autres utilisateurs, à la place du chemin.
+    /// Name shown to other users, instead of the path.
     public var alias: String
     public var path: String
 
-    /// Écriture attendue par slskd. Il coupe au dernier « ] » : un chemin qui en contient ne peut pas recevoir de nom.
+    /// Notation expected by slskd. It cuts at the last "]": a path that contains one cannot be given a name.
     public var entry: String { Self.canBeNamed(path) ? "[\(alias)]\(path)" : path }
 
     private static func canBeNamed(_ path: String) -> Bool { !path.contains("]") }
 
     public func isInside(_ folder: String) -> Bool { Self.contains(folder, path) }
 
-    /// Nomme chaque dossier. Un dossier placé dans un autre est déjà partagé avec lui.
+    /// Names each folder. A folder placed inside another one is already shared with it.
     public static func list(_ paths: [String]) -> [SharedFolder] {
         var kept: [String] = []
         for path in paths where !path.isEmpty && !kept.contains(path) { kept.append(path) }
         kept = kept.filter { path in !kept.contains { $0 != path && contains($0, path) } }
-        // Ceux qu'on ne peut pas nommer gardent leur nom de dossier : les autres s'y adaptent, un deuxième identique est laissé de côté.
+        // Those that cannot be named keep their folder name: the others adapt to it, and a second identical one is left out.
         var names: Set<String> = []
         kept = kept.filter { canBeNamed($0) || names.insert(($0 as NSString).lastPathComponent.lowercased()).inserted }
         return kept.map { path in

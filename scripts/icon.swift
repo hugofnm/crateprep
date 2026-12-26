@@ -1,4 +1,4 @@
-// Dessine l'icône de l'app : swift scripts/icon.swift <dossier.iconset>
+// Draws the app icon: swift scripts/icon.swift <folder.iconset>
 import AppKit
 
 let output = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -14,7 +14,7 @@ func draw(_ pixels: Int) -> Data {
     NSGradient(starting: NSColor(red: 1, green: 0.48, blue: 0.26, alpha: 1), ending: NSColor(red: 0.93, green: 0.2, blue: 0.16, alpha: 1))!
         .draw(in: tile, angle: -90)
     tile.addClip()
-    // Un vinyle qui dépasse d'un bac.
+    // A record sticking out of a crate.
     func disc(_ radius: CGFloat, _ color: NSColor) {
         color.setFill()
         NSBezierPath(ovalIn: NSRect(x: 512 - radius, y: 560 - radius, width: radius * 2, height: radius * 2)).fill()

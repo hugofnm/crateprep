@@ -1,7 +1,7 @@
 import Foundation
 
-/// Un dossier de destination, retrouvé par l'identifiant du volume : la clé USB peut être
-/// débranchée, rebranchée ou montée sous un autre nom sans perdre l'association.
+/// A destination folder, found by its volume identifier: the USB drive can be
+/// unplugged, plugged back in or mounted under another name without losing the link.
 public struct Destination: Codable, Hashable, Sendable {
     public var volumeUUID: String?
     public var volumeName: String
@@ -10,7 +10,7 @@ public struct Destination: Codable, Hashable, Sendable {
 
     public init?(folder: URL) {
         let folder = folder.standardizedFileURL
-        // Le dossier peut ne pas exister encore : on part du premier parent existant.
+        // The folder may not exist yet: start from the first existing parent.
         var probe = folder
         while !FileManager.default.fileExists(atPath: probe.path) {
             let parent = probe.deletingLastPathComponent()
@@ -27,39 +27,39 @@ public struct Destination: Codable, Hashable, Sendable {
         relativePath = String(folder.path.dropFirst(root.count)).trimmingCharacters(in: ["/"])
     }
 
-    /// Même volume, quel que soit le dossier.
+    /// Same volume, whatever the folder.
     public func isOnSameVolume(as other: Destination) -> Bool {
         volumeUUID != nil ? volumeUUID == other.volumeUUID : volumePath == other.volumePath
     }
 
-    /// Le même dossier sur un autre volume.
+    /// The same folder on another volume.
     public func moved(to other: Destination) -> Destination {
         var copy = other
         copy.relativePath = relativePath
         return copy
     }
 
-    /// Même dossier, même si la clé a été renommée ou montée ailleurs.
+    /// Same folder, even if the drive was renamed or mounted elsewhere.
     public func isSamePlace(as other: Destination) -> Bool {
         guard relativePath == other.relativePath else { return false }
         return volumeUUID != nil ? volumeUUID == other.volumeUUID : volumePath == other.volumePath
     }
 
-    /// `nil` tant que le volume n'est pas monté.
+    /// `nil` as long as the volume is not mounted.
     public func resolve() -> URL? {
         let keys: [URLResourceKey] = [.volumeUUIDStringKey]
         let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? []
         for volume in volumes {
             let uuid = (try? volume.resourceValues(forKeys: Set(keys)))?.volumeUUIDString
             let matches = volumeUUID != nil ? uuid == volumeUUID : volume.standardizedFileURL.path == volumePath
-            // Le volume système et son volume de données peuvent partager un identifiant : le chemin départage.
+            // The system volume and its data volume can share an identifier: the path settles it.
             guard matches, volumePath != "/" || volume.path == "/" else { continue }
             return relativePath.isEmpty ? volume : volume.appendingPathComponent(relativePath, isDirectory: true)
         }
         return nil
     }
 
-    /// La racine du volume, s'il est monté.
+    /// The root of the volume, if it is mounted.
     public func volumeRoot() -> URL? {
         var copy = self
         copy.relativePath = ""
@@ -72,13 +72,13 @@ public struct Destination: Codable, Hashable, Sendable {
 }
 
 public enum FileNaming {
-    /// Nom valide en FAT32/exFAT et lisible par les platines.
+    /// Name valid on FAT32/exFAT and readable by players.
     public static func sanitize(_ name: String, maxLength: Int = 120) -> String {
         let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*").union(.controlCharacters).union(.illegalCharacters)
         var result = String(String.UnicodeScalarView(name.precomposedStringWithCanonicalMapping.unicodeScalars.map {
             forbidden.contains($0) ? "_" : $0
         }))
-        // Les marques de direction invisibles sont des caractères de format, classés comme contrôles.
+        // Invisible direction marks are format characters, classified as control characters.
         result = result.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         result = String(result.prefix(maxLength))
         let edges = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "."))
@@ -90,7 +90,7 @@ public enum FileNaming {
         return "\(base.isEmpty ? track.songID : base).\(ext)"
     }
 
-    /// Dossier proposé pour une playlist. Les platines n'affichent pas les emojis : ils sont retirés.
+    /// Suggested folder for a playlist. Players do not display emoji: they are removed.
     public static func folderName(for playlistName: String, id: String) -> String {
         let kept = playlistName.unicodeScalars.filter {
             $0.properties.generalCategory != .format && !($0.properties.isEmojiPresentation || $0.value == 0xFE0F)

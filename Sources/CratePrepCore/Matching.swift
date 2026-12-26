@@ -40,7 +40,7 @@ public enum TextNormalizer {
 
     static func tokens(_ text: String) -> [String] { normalize(text).split(separator: " ").map(String.init) }
 
-    /// Similarité de Levenshtein, de 0 à 1.
+    /// Levenshtein similarity, from 0 to 1.
     static func similarity(_ a: String, _ b: String) -> Double {
         if a == b { return 1 }
         let x = Array(a.unicodeScalars), y = Array(b.unicodeScalars)
@@ -59,17 +59,17 @@ public enum TextNormalizer {
     }
 }
 
-/// Vocabulaire des mentions qui entourent un titre.
+/// Vocabulary of the mentions that surround a title.
 enum TitleWords {
-    /// Mentions qui désignent un autre enregistrement que l'original.
+    /// Mentions that refer to a recording other than the original.
     static let versions: Set<String> = [
         "remix", "live", "acoustic", "instrumental", "karaoke", "extended", "club", "dub", "bootleg", "rework", "vip",
         "slowed", "sped", "nightcore", "cover", "mashup", "acapella", "demo", "tribute", "flip", "refix", "8d",
         "boosted", "reprise", "reverb", "reverbed",
     ]
-    /// Mentions précédées d'un nom : « (Tiësto Remix) », « (Kygo Edit) ».
+    /// Mentions preceded by a name: "(Tiësto Remix)", "(Kygo Edit)".
     static let credited: Set<String> = ["remix", "bootleg", "rework", "flip", "refix", "edit", "mix"]
-    /// Mentions sans effet sur l'enregistrement.
+    /// Mentions that do not affect the recording.
     static let neutral: Set<String> = [
         "the", "and", "a", "of", "from", "in", "radio", "edit", "mix", "version", "original", "official", "officiel", "video", "audio",
         "music", "lyrics", "lyric", "clip", "hd", "hq", "4k", "visualizer", "remaster", "remastered", "single", "album",
@@ -80,7 +80,7 @@ enum TitleWords {
         TextNormalizer.tokens(text).map { $0 == "rmx" ? "remix" : $0 == "instru" ? "instrumental" : $0 }
     }
 
-    /// Numéros qui distinguent deux morceaux (« Pt. 1 », « No. 3 »), hors années et débits.
+    /// Numbers that tell two tracks apart ("Pt. 1", "No. 3"), excluding years and bitrates.
     static func numbers(_ words: [String]) -> Set<String> {
         let roman = ["i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"]
         var result: Set<String> = []
@@ -95,7 +95,7 @@ enum TitleWords {
     }
 }
 
-/// Un titre et ses écritures possibles, avec ou sans ses parenthèses.
+/// A title and its possible spellings, with or without its parentheses.
 struct ParsedTitle {
     struct Form {
         var compact: String
@@ -113,7 +113,7 @@ struct ParsedTitle {
 
     private static let bracket = try! NSRegularExpression(pattern: "[(\\[]([^()\\[\\]]*)[)\\]]")
     private static let featuring = try! NSRegularExpression(pattern: "\\s(feat|ft|featuring)\\b.*", options: .caseInsensitive)
-    // « Titre - Radio Edit » : la fin n'est une mention que si elle en a le vocabulaire.
+    // "Title - Radio Edit": the end is a mention only if it uses that vocabulary.
     private static let suffix = try! NSRegularExpression(
         pattern: "\\s-\\s[^-]*\\b(edit|mix|version|remaster|remastered|\(TitleWords.versions.sorted().joined(separator: "|")))\\b[^-]*$",
         options: .caseInsensitive)
@@ -131,7 +131,7 @@ struct ParsedTitle {
         }
         while let aside = remove(Self.bracket) {
             asides.append(aside)
-            // Une parenthèse ordinaire fait partie du titre : « Sweet Dreams (Are Made of This) ».
+            // An ordinary parenthesis is part of the title: "Sweet Dreams (Are Made of This)".
             let words = TitleWords.words(aside)
             let isNote = words.first.map { ["feat", "ft", "featuring", "with"].contains($0) } ?? true
             if isNote || !TitleWords.versions.isDisjoint(with: words) || !TitleWords.credited.isDisjoint(with: words)
@@ -151,7 +151,7 @@ struct ParsedTitle {
         for aside in asides {
             let words = TitleWords.words(aside)
             versions.formUnion(TitleWords.versions.intersection(words))
-            // Le nom du remixeur distingue deux remix d'un même titre.
+            // The name of the remixer tells apart two remixes of the same title.
             if !TitleWords.credited.isDisjoint(with: words) {
                 versions.formUnion(words.filter { !TitleWords.neutral.contains($0) && Int($0) == nil })
             }
@@ -159,18 +159,18 @@ struct ParsedTitle {
         numbers = TitleWords.numbers(TitleWords.words(raw))
     }
 
-    /// Meilleure ressemblance entre les écritures de deux titres.
+    /// Best resemblance between the spellings of two titles.
     func similarity(to other: ParsedTitle) -> Double {
         var best = 0.0
         for a in forms {
             for b in other.forms {
-                // Filtre rapide : sans mot commun, seule une graphie collée (« Hey Ya » / « HeyYa ») peut encore coller.
+                // Quick filter: without a common word, only a joined spelling ("Hey Ya" / "HeyYa") can still match.
                 let shared = a.tokens.intersection(b.tokens).count
                 guard shared > 0 || abs(a.compact.count - b.compact.count) <= 2 else { continue }
                 let dice = 2 * Double(shared) / Double(a.tokens.count + b.tokens.count)
                 best = max(best, dice)
                 let longest = Double(max(a.compact.count, b.compact.count))
-                // Inutile de calculer la distance si la longueur suffit à l'exclure.
+                // No need to compute the distance if the length is enough to rule it out.
                 if best < 1, 1 - Double(abs(a.compact.count - b.compact.count)) / longest >= 0.75 {
                     best = max(best, TextNormalizer.similarity(a.compact, b.compact))
                 }
@@ -191,7 +191,7 @@ public struct TrackMatcher: Sendable {
     private struct File {
         var candidate: AudioCandidate
         var readings: [Reading]
-        /// Tous les mots du nom et du titre : une mention « Karaoke » compte où qu'elle soit.
+        /// Every word of the name and the title: a "Karaoke" mention counts wherever it is.
         var words: Set<String>
         var versions: Set<String>
     }
@@ -206,7 +206,7 @@ public struct TrackMatcher: Sendable {
         var words: Set<String>
     }
 
-    /// Associe chaque fichier à un morceau au plus, en commençant par les paires les plus sûres.
+    /// Assigns each file to one track at most, starting with the surest pairs.
     public func match(_ entries: [(key: String, entry: TrackEntry)], with candidates: [AudioCandidate]) -> [Match] {
         let targets = entries.map { Self.target(key: $0.key, $0.entry) }
         var pairs: [Match] = []
@@ -224,13 +224,13 @@ public struct TrackMatcher: Sendable {
         return pairs.filter { pair in
             guard !usedEntries.contains(pair.entryKey), !usedInbox.contains(pair.candidate.path) else { return false }
             usedEntries.insert(pair.entryKey)
-            // Un fichier de la bibliothèque est copié : il peut servir à plusieurs playlists.
+            // A library file is copied: it can serve several playlists.
             if pair.candidate.origin == .inbox { usedInbox.insert(pair.candidate.path) }
             return true
         }
     }
 
-    /// Compare un seul morceau à beaucoup de fichiers ; `nil` quand le titre ou l'artiste ne correspond pas.
+    /// Compares a single track with many files; `nil` when the title or the artist does not match.
     func verdicts(for track: Track, _ candidates: [AudioCandidate]) -> [MatchVerdict?] {
         let target = Self.target(key: "", TrackEntry(id: "", track: track))
         return candidates.map { Self.evaluate(target, Self.file($0))?.verdict }
@@ -238,11 +238,11 @@ public struct TrackMatcher: Sendable {
 
     enum NameProblem { case title, version }
 
-    /// Lit un nom de fichier de façon plus souple que `match` : les mots du titre suffisent, dans n'importe quel ordre.
-    /// Une autre version, elle, est toujours signalée.
+    /// Reads a file name more leniently than `match`: the words of the title are enough, in any order.
+    /// Another version, however, is always reported.
     func problems(for track: Track, names: [String], extended: Bool = false) -> [NameProblem?] {
         let title = ParsedTitle(track.title), words = Set(TitleWords.words("\(track.title) \(track.artist)"))
-        // « Ni**as » s'écrit de bien des façons.
+        // "Ni**as" is spelled in many ways.
         let clear = track.title.split(separator: " ").filter { !$0.contains("*") }.joined(separator: " ")
         let plain = ParsedTitle(clear).forms[0].tokens, telling = plain.subtracting(TitleWords.neutral)
         let wanted = telling.isEmpty ? plain : telling
@@ -256,7 +256,7 @@ public struct TrackMatcher: Sendable {
             } else if !versions.isSubset(of: words) || !title.versions.isSubset(of: found) { return .version }
             let present = wanted.filter { found.contains($0) || ($0.count > 3 && glued.contains($0)) }.count
             if Double(present) >= Double(wanted.count) * 0.75 { return nil }
-            // Titre collé ou mal orthographié.
+            // Joined or misspelled title.
             let compact = TextNormalizer.normalize(stem).filter { $0 != " " }
             return title.forms.contains { $0.compact.count > 3 && compact.contains($0.compact) } ? nil : .title
         }
@@ -282,30 +282,30 @@ public struct TrackMatcher: Sendable {
         guard var best else { return nil }
 
         var reason: String?
-        if best.artist < 0.85 { reason = "Artiste à confirmer" }
-        if best.title < 0.88 { reason = "Titre approchant" }
+        if best.artist < 0.85 { reason = L("Artist to confirm") }
+        if best.title < 0.88 { reason = L("Similar title") }
         if best.numbers != target.title.numbers {
-            reason = "Numéro ou partie à confirmer"
+            reason = L("Number or part to confirm")
             best.score -= 0.15
         }
         if !target.title.versions.isSubset(of: file.words) || !file.versions.isSubset(of: target.words) {
-            reason = "Version peut-être différente"
+            reason = L("Possibly a different version")
             best.score -= 0.15
         }
         if let wanted = target.track.duration {
             if let actual = candidate.duration, actual > 0 {
                 let gap = abs(actual - wanted)
                 if gap > 5 {
-                    reason = "Durée différente (\(format(actual)) au lieu de \(format(wanted)))"
+                    reason = L("Different duration (\(format(actual)) instead of \(format(wanted)))")
                     best.score -= min(0.2, gap / 300)
                 } else {
                     best.score += 0.05 * (1 - gap / 5)
                 }
             } else if reason == nil {
-                reason = "Durée illisible"
+                reason = L("Unreadable duration")
             }
         }
-        // Une proposition à vérifier ne doit jamais passer devant une correspondance sûre.
+        // A proposal to review must never come before a sure match.
         let verdict: MatchVerdict = reason.map { .review($0) } ?? .certain
         let score = verdict == .certain ? best.score + 1 : best.score
         return Match(entryKey: target.key, candidate: candidate, verdict: verdict, score: score)
@@ -323,7 +323,7 @@ public struct TrackMatcher: Sendable {
         return separated.split(separator: "\u{1}").map { TextNormalizer.normalize(String($0)) }.filter { !$0.isEmpty }
     }
 
-    /// Nom d'artiste comparable : sans « The », sans espaces, sans suffixe de chaîne YouTube.
+    /// Comparable artist name: without "The", without spaces, without a YouTube channel suffix.
     fileprivate static func artistKey(_ text: String) -> String {
         var key = TextNormalizer.normalize(text)
         if key.hasPrefix("the ") { key.removeFirst(4) }
@@ -340,16 +340,16 @@ public struct TrackMatcher: Sendable {
         let words = Set(TextNormalizer.tokens(artist))
         for wanted in target.artists {
             for name in names { best = max(best, TextNormalizer.similarity(artistKey(wanted), artistKey(name)) * 0.98) }
-            // « Queen » dans « Queen Latifah » : possible, mais à confirmer.
+            // "Queen" in "Queen Latifah": possible, but to be confirmed.
             if wanted.count >= 3, Set(wanted.split(separator: " ").map(String.init)).isSubset(of: words) { best = max(best, 0.75) }
         }
         return best
     }
 
-    /// Les différentes façons de lire un fichier : ses tags, puis les découpages plausibles de son nom.
+    /// The different ways to read a file: its tags, then the plausible splits of its name.
     private static func file(_ candidate: AudioCandidate) -> File {
         var stem = ((candidate.path as NSString).lastPathComponent as NSString).deletingPathExtension
-        // « Titre (1) » : doublon créé par le navigateur.
+        // "Title (1)": duplicate created by the browser.
         stem = stem.replacingOccurrences(of: "\\s?\\(\\d\\)$", with: "", options: .regularExpression)
         var stems = [stem]
         if let range = stem.range(of: "^\\s*(\\d{1,2}-)?\\d{1,4}\\s*[-_.)\\s]\\s*", options: .regularExpression), range.upperBound < stem.endIndex {
@@ -370,7 +370,7 @@ public struct TrackMatcher: Sendable {
     private static func split(_ raw: String, artist: String?) -> [Reading] {
         var text = raw.replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "\\s*[—|]\\s*|\\s+–\\s+", with: " - ", options: .regularExpression)
-        // Mentions ajoutées en fin de nom par les sites et convertisseurs.
+        // Mentions added at the end of the name by sites and converters.
         let noise = "[\\s\\-(\\[]+(\\d{2,3}\\s?kbps|official(\\s+music)?\\s+(video|audio)|(official\\s+)?lyrics?(\\s+video)?|clip officiel|hd|hq|4k)[)\\]]*\\s*$"
         while let range = text.range(of: noise, options: [.regularExpression, .caseInsensitive]), range.lowerBound > text.startIndex {
             text.removeSubrange(range)
@@ -389,7 +389,7 @@ public struct TrackMatcher: Sendable {
             readings.append(Reading(title: ParsedTitle(parts[0]), artist: parts[1]))
         } else if let only = parts.first {
             readings.append(Reading(title: ParsedTitle(only), artist: artist))
-            // « Artiste-Titre » sans espaces ; un tiret peut aussi appartenir au nom (« Jay-Z »).
+            // "Artist-Title" without spaces; a hyphen can also belong to the name ("Jay-Z").
             let tight = pieces("-")
             if (2...5).contains(tight.count) {
                 for index in 1..<tight.count {
@@ -407,12 +407,12 @@ public enum DuplicateVerdict: Equatable, Sendable {
     case different
 }
 
-/// Un morceau de playlist prêt à être comparé à d'autres, y compris d'un autre service.
+/// A playlist track ready to be compared with others, including from another service.
 public struct ComparableTrack: Sendable {
     public let track: Track
     private let target: TrackMatcher.Target
 
-    /// Mentions qui ne changent que la longueur : souvent le même morceau pour un DJ, à lui de choisir.
+    /// Mentions that only change the length: often the same track for a DJ, who gets to choose.
     private static let lengthOnly: Set<String> = ["extended", "club"]
 
     public init(_ track: Track) {
@@ -422,14 +422,14 @@ public struct ComparableTrack: Sendable {
                                      fullArtist: TrackMatcher.artistKey(track.artist), words: [])
     }
 
-    /// Deux morceaux sans clé commune ne peuvent pas être des doublons : inutile de les comparer.
+    /// Two tracks without a common key cannot be duplicates: no need to compare them.
     var keys: Set<String> {
         var keys: Set<String> = []
         for form in target.title.forms {
-            // « The » ou « of » rapprocheraient tout : ils ne comptent que s'il n'y a rien d'autre.
+            // "The" or "of" would bring everything together: they only count if there is nothing else.
             let telling = form.tokens.subtracting(TitleWords.neutral)
             keys.formUnion(telling.isEmpty ? form.tokens : telling)
-            // Début et fin rattrapent une faute de frappe ou une graphie collée.
+            // Start and end make up for a typo or a joined spelling.
             var compact = Substring(form.compact)
             if compact.hasPrefix("the"), compact.count > 5 { compact = compact.dropFirst(3) }
             keys.insert("^\(compact.prefix(3))")
@@ -452,22 +452,22 @@ public struct ComparableTrack: Sendable {
         let artist = max(TrackMatcher.artistScore(target, other.track.artist), TrackMatcher.artistScore(other.target, track.artist))
 
         guard artist >= 0.75 else {
-            // Un remix est parfois crédité à l'artiste d'origine, parfois au remixeur.
+            // A remix is sometimes credited to the original artist, sometimes to the remixer.
             let isSameRemix = title >= 0.95 && !versions.isEmpty && versions == otherVersions && isIdenticalLength
-            return isSameRemix ? .doubt("Même remix, artiste différent") : .different
+            return isSameRemix ? .doubt(L("Same remix, different artist")) : .different
         }
         let versionGap = versions.symmetricDifference(otherVersions)
         if !versionGap.isEmpty {
-            return isIdenticalLength || versionGap.isSubset(of: Self.lengthOnly) ? .doubt("Version peut-être différente") : .different
+            return isIdenticalLength || versionGap.isSubset(of: Self.lengthOnly) ? .doubt(L("Possibly a different version")) : .different
         }
         if target.title.numbers != other.target.title.numbers {
-            return isIdenticalLength ? .doubt("Numéro ou partie à confirmer") : .different
+            return isIdenticalLength ? .doubt(L("Number or part to confirm")) : .different
         }
-        if title < 0.88 { return isClose ? .doubt("Titre approchant") : .different }
-        if artist < 0.85 { return isClose ? .doubt("Artiste à confirmer") : .different }
-        guard let gap else { return .doubt("Durée inconnue") }
+        if title < 0.88 { return isClose ? .doubt(L("Similar title")) : .different }
+        if artist < 0.85 { return isClose ? .doubt(L("Artist to confirm")) : .different }
+        guard let gap else { return .doubt(L("Unknown duration")) }
         if gap > 5 {
-            return .doubt("Durée différente (\(TrackMatcher.format(track.duration!)) et \(TrackMatcher.format(other.track.duration!)))")
+            return .doubt(L("Different duration (\(TrackMatcher.format(track.duration!)) and \(TrackMatcher.format(other.track.duration!)))"))
         }
         return .same
     }

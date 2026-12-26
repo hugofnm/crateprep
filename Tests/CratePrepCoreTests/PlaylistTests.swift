@@ -10,7 +10,7 @@ import Testing
         #expect(try PlaylistLink("music.apple.com/playlist/pl.abc123").storefront == "us")
     }
 
-    @Test(arguments: ["", "bonjour", "https://open.spotify.com/playlist/abc", "https://music.apple.com/fr/album/x/123",
+    @Test(arguments: ["", "hello", "https://open.spotify.com/playlist/abc", "https://music.apple.com/fr/album/x/123",
                       "https://music.apple.com.evil.test/fr/playlist/pl.abc"])
     func refusesOtherLinks(_ text: String) {
         #expect(throws: AppleMusicError.invalidLink) { try PlaylistLink(text) }
@@ -78,7 +78,7 @@ import Testing
 
     @Test func unrelatedFilesAreIgnored() {
         #expect(verdict(track, AudioCandidate(path: "/d/Ellie Goulding - Lights.mp3", origin: .inbox, duration: 195)) == nil)
-        #expect(verdict(track, AudioCandidate(path: "/d/Autre Groupe - Mr. Saxobeat.mp3", origin: .inbox, duration: 195)) != .certain)
+        #expect(verdict(track, AudioCandidate(path: "/d/Other Band - Mr. Saxobeat.mp3", origin: .inbox, duration: 195)) != .certain)
     }
 
     @Test func featuredArtistsDoNotMatter() {
@@ -100,7 +100,7 @@ import Testing
     ]) func lookalikesNeedConfirmation(_ title: String, _ artist: String, _ name: String) {
         let track = Track(songID: "1", title: title, artist: artist, duration: 200)
         #expect(isReview(verdict(track, AudioCandidate(path: "/d/\(name).mp3", origin: .inbox, duration: 200))))
-        // Un titre de tag trop simple ne masque pas la mention du nom de fichier.
+        // A tag title that is too simple does not hide the mention in the file name.
         if name.contains("Instrumental") {
             #expect(isReview(verdict(track, AudioCandidate(path: "/d/\(name).mp3", origin: .inbox, title: title, artist: artist, duration: 200))))
         }

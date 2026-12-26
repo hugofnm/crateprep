@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// Trouve la jaquette d'un morceau : le service de la playlist d'abord, puis Deezer, Apple Music et Spotify.
+/// Finds the cover of a track: the playlist's service first, then Deezer, Apple Music and Spotify.
 actor ArtworkFinder {
     private let session: URLSession
     private let deezer: DeezerClient
@@ -13,11 +13,11 @@ actor ArtworkFinder {
         deezer = DeezerClient(session: session)
     }
 
-    /// `nil` si personne n'a d'image. Une panne de réseau lève une erreur : mieux vaut réessayer plus tard.
+    /// `nil` if nobody has an image. A network failure throws an error: better to try again later.
     func cover(for track: Track) async throws -> (jpeg: [UInt8], source: String)? {
         var offline = false
         let sources: [(name: String, find: () async throws -> URL?)] = [
-            ("la playlist", { track.artworkURL(size: 640) }),
+            (L("the playlist"), { track.artworkURL(size: 640) }),
             ("Deezer", { await self.deezerCover(track) }),
             ("Apple Music", { try await self.appleCover(track) }),
             ("Spotify", { try await self.spotifyCover(track) }),
@@ -80,7 +80,7 @@ actor ArtworkFinder {
         return match?.artworkUrl100.flatMap { URL(string: $0.replacingOccurrences(of: "100x100", with: "640x640")) }
     }
 
-    /// Spotify ne permet pas de recherche sans compte : seulement pour les morceaux qui en viennent.
+    /// Spotify does not allow searching without an account: only for tracks that come from it.
     private func spotifyCover(_ track: Track) async throws -> URL? {
         struct Embed: Decodable { var thumbnail_url: String? }
         guard track.songID.hasPrefix("spotify:") else { return nil }
@@ -93,7 +93,7 @@ actor ArtworkFinder {
 }
 
 enum CoverImage {
-    /// JPEG simple, lisible partout : 640 pixels au plus, non progressif, RVB, sans Exif ni profil.
+    /// Plain JPEG, readable everywhere: 640 pixels at most, non-progressive, RGB, without Exif or profile.
     static func normalized(_ data: Data, side: Int = 640) -> [UInt8]? {
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side,
                                         kCGImageSourceCreateThumbnailWithTransform: true]
@@ -115,7 +115,7 @@ enum CoverImage {
         return withoutMetadata([UInt8](output as Data))
     }
 
-    /// Retire les segments APP1 à APP15 et les commentaires.
+    /// Removes segments APP1 to APP15 and comments.
     static func withoutMetadata(_ b: [UInt8]) -> [UInt8]? {
         guard b.count > 4, b[0] == 0xFF, b[1] == 0xD8 else { return nil }
         var out: [UInt8] = [0xFF, 0xD8]

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum TagWriter {
-    /// Renvoie le contenu du fichier avec ses nouvelles métadonnées. Le son n'est jamais réencodé.
+    /// Returns the content of the file with its new metadata. The sound is never re-encoded.
     public static func tagged(_ bytes: [UInt8], values: TagValues) throws -> (bytes: [UInt8], format: AudioFormat) {
         guard let format = AudioFormat.detect(bytes) else { throw TagError.unsupported }
         let result = switch format {
@@ -18,12 +18,12 @@ public enum TagWriter {
         let start = ID3.leadingTagLength(b)
         guard start < b.count else { throw TagError.incomplete }
         var end = b.count
-        // Un vieux tag ID3v1 en fin de fichier contredirait les nouvelles valeurs.
+        // An old ID3v1 tag at the end of the file would contradict the new values.
         if end - start > 128, b.code(end - 128, 3) == "TAG" { end -= 128 }
         return ID3.rebuild(existing: Array(b[0..<start]), values: values, padding: 1024) + b[start..<end]
     }
 
-    // MARK: - AIFF et WAV
+    // MARK: - AIFF and WAV
 
     private static func chunked(_ b: [UInt8], _ values: TagValues, littleEndian: Bool) throws -> [UInt8] {
         let audioID = littleEndian ? "data" : "SSND"
@@ -35,10 +35,10 @@ public enum TagWriter {
         while i + 8 <= b.count {
             let id = b.code(i)
             var size = littleEndian ? b.le32(i + 4) : b.be32(i + 4)
-            // WAV écrit en flux : la taille du son n'a jamais été renseignée.
+            // WAV written as a stream: the size of the sound was never filled in.
             if littleEndian, id == audioID, size == 0xFFFF_FFFF { size = b.count - i - 8 }
             guard i + 8 + size <= b.count else {
-                if hasAudio { break } // Résidu après le son : sans importance.
+                if hasAudio { break } // Leftovers after the sound: irrelevant.
                 throw TagError.incomplete
             }
             let body = i + 8..<i + 8 + size
@@ -63,11 +63,11 @@ public enum TagWriter {
         return out
     }
 
-    /// Des platines refusent l'en-tête « extensible », inutile en mono ou stéréo : on le ramène à la forme courante.
+    /// Some players refuse the "extensible" header, which is useless in mono or stereo: reduce it to the short form.
     private static func plainFormat(_ body: ArraySlice<UInt8>) -> [UInt8]? {
         let b = Array(body)
         guard b.count >= 40, b[0] == 0xFE, b[1] == 0xFF, b[2] <= 2, b[3] == 0, b[24] == 1, b[25] == 0 else { return nil }
-        // Moins de bits utiles que la taille des échantillons : l'en-tête complet reste nécessaire.
+        // Fewer useful bits than the sample size: the full header is still needed.
         guard b[14] == b[18], b[15] == b[19] else { return nil }
         return [1, 0] + b[2..<16]
     }
@@ -90,7 +90,7 @@ public enum TagWriter {
             let body = Array(b[i + 4..<i + 4 + size])
             i += 4 + size
             switch type {
-            case 1: break // Remplissage, recréé plus bas.
+            case 1: break // Padding, recreated below.
             case 4: (vendor, comments) = parseComments(body) ?? (vendor, comments)
             case 6 where values.jpegArtwork != nil && body.count >= 4 && [0, 3].contains(body.be32(0)): break
             default: kept.append((type, body))
@@ -171,7 +171,7 @@ public enum TagWriter {
     }
 }
 
-/// Réécriture des métadonnées iTunes d'un fichier MP4 (AAC ou ALAC).
+/// Rewrites the iTunes metadata of an MP4 file (AAC or ALAC).
 enum MP4 {
     struct Box { var type: String; var header: Int; var range: Range<Int> }
 
@@ -202,11 +202,11 @@ enum MP4 {
         guard let moov = top.first(where: { $0.type == "moov" }), top.contains(where: { $0.type == "mdat" }) else {
             throw TagError.incomplete
         }
-        // Les entrées audio protégées par FairPlay portent le type « drms ».
+        // Audio entries protected by FairPlay carry the "drms" type.
         let moovBytes = Array(b[moov.range])
         if Data(moovBytes).range(of: Data("drms".utf8)) != nil { throw TagError.protected }
 
-        // Première passe pour connaître la nouvelle taille, seconde pour corriger les adresses du son.
+        // First pass to find the new size, second one to correct the addresses of the sound.
         let draft = try rebuildMoov(b, moov, values, shift: 0)
         let delta = draft.count - moov.range.count
         let final = try rebuildMoov(b, moov, values, shift: delta)
@@ -219,7 +219,7 @@ enum MP4 {
         var items: [UInt8] = []
         for child in try boxes(b, moov.range.lowerBound + moov.header..<moov.range.upperBound) {
             if child.type == "udta" {
-                // Certains fichiers terminent « udta » par quatre octets nuls, ignorés ici.
+                // Some files end "udta" with four null bytes, ignored here.
                 for entry in (try? boxes(b, child.range.lowerBound + child.header..<child.range.upperBound)) ?? [] {
                     if entry.type == "meta" { items = (try? keptItems(b, entry, values)) ?? [] } else { userData += b[entry.range] }
                 }
@@ -267,7 +267,7 @@ enum MP4 {
         return out
     }
 
-    /// Décale les adresses des blocs audio situés après « moov », dont la taille vient de changer.
+    /// Shifts the addresses of the audio blocks located after "moov", whose size has just changed.
     private static func patchOffsets(_ b: [UInt8], _ source: Box, after limit: Int, shift: Int) throws -> [UInt8] {
         let start = source.range.lowerBound + source.header
         switch source.type {

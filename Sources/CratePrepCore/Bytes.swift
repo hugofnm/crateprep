@@ -13,9 +13,9 @@ public enum TagError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupported: "Format audio non pris en charge."
-        case .incomplete: "Fichier incomplet ou abîmé."
-        case .protected: "Fichier protégé par DRM : il ne sera pas lisible sur les platines."
+        case .unsupported: L("Unsupported audio format.")
+        case .incomplete: L("Incomplete or damaged file.")
+        case .protected: L("DRM-protected file: players will not be able to read it.")
         }
     }
 }
@@ -27,7 +27,7 @@ extension Array where Element == UInt8 {
     func be64(_ i: Int) -> Int { Int(truncatingIfNeeded: UInt64(be32(i)) << 32 | UInt64(be32(i + 4))) }
     func le32(_ i: Int) -> Int { Int(self[i]) | Int(self[i + 1]) << 8 | Int(self[i + 2]) << 16 | Int(self[i + 3]) << 24 }
     func syncsafe(_ i: Int) -> Int { Int(self[i] & 0x7F) << 21 | Int(self[i + 1] & 0x7F) << 14 | Int(self[i + 2] & 0x7F) << 7 | Int(self[i + 3] & 0x7F) }
-    /// Texte Latin-1, pour les identifiants de blocs.
+    /// Latin-1 text, for chunk identifiers.
     func code(_ i: Int, _ length: Int = 4) -> String {
         guard i >= 0, i + length <= count else { return "" }
         return String(String.UnicodeScalarView(self[i..<i + length].map { Unicode.Scalar($0) }))
@@ -43,7 +43,7 @@ extension Array where Element == UInt8 {
 }
 
 extension AudioFormat {
-    /// Reconnaît le format par le contenu : l'extension d'un fichier peut mentir.
+    /// Recognizes the format from the content: a file extension can lie.
     public static func detect(_ bytes: [UInt8]) -> AudioFormat? {
         guard bytes.count >= 16 else { return nil }
         switch bytes.code(0) {
@@ -57,7 +57,7 @@ extension AudioFormat {
             let end = ID3.leadingTagLength(bytes)
             return bytes.code(end) == "fLaC" ? .flac : .mp3
         }
-        // Synchronisation MPEG ; une couche à 0 désignerait de l'AAC brut.
+        // MPEG sync; a layer of 0 would mean raw AAC.
         if bytes[0] == 0xFF, bytes[1] & 0xE0 == 0xE0, bytes[1] & 0x06 != 0 { return .mp3 }
         return nil
     }

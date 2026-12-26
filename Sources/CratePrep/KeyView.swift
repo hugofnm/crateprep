@@ -1,7 +1,7 @@
 import CratePrepCore
 import SwiftUI
 
-/// État des fichiers rangés et sauvegardes de la clé.
+/// State of the filed files and backups of the drive.
 struct KeyView: View {
     static let selectionID = "key"
 
@@ -24,41 +24,41 @@ struct KeyView: View {
             }
         }
         List {
-            if model.volumes.isEmpty { Section { Text("Aucune clé branchée").foregroundStyle(.secondary) } }
+            if model.volumes.isEmpty { Section { Text("No drive plugged in").foregroundStyle(.secondary) } }
             ForEach(model.volumes) { KeySection(volume: $0, isReadOnly: false) }
             ForEach(model.readOnlyVolumes) { KeySection(volume: $0, isReadOnly: true) }
             Section {
                 if model.backups.backups.isEmpty {
-                    Text("Aucune sauvegarde. Choisis un dossier du Mac, un partage réseau ou une deuxième clé.").foregroundStyle(.secondary)
+                    Text("No backups. Choose a folder on the Mac, a network share or a second drive.").foregroundStyle(.secondary)
                 }
                 ForEach(model.backups.backups) { backup in
                     BackupRow(backup: backup) { toRemove = backup } restore: { toRestore = backup }
                 }
             } header: {
                 HStack {
-                    Text("Sauvegardes")
+                    Text("Backups")
                     Spacer()
-                    Button("Ajouter…", systemImage: "plus") { showsAdd = true }.controlSize(.small)
+                    Button("Add…", systemImage: "plus") { showsAdd = true }.controlSize(.small)
                 }
             } footer: {
-                Text("La copie se fait à l'ouverture de l'app, quand la clé est branchée, puis après chaque rangement. Rien ne tourne quand l'app est fermée. Ce qui disparaît de la clé est gardé dans « \(FolderMirror.retiredFolder) ».")
+                Text("The copy runs when the app opens, when the drive is plugged in, then after each filing. Nothing runs while the app is closed. Whatever disappears from the drive is kept in “\(FolderMirror.retiredFolder)”.")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             }
             Section {
                 inspection(problems.count)
                 ForEach(problems) { ProblemRow(entry: $0.entry, report: $0.report, playlist: $0.playlist) }
             } header: {
-                Text("Contrôle des fichiers")
+                Text("File check")
             }
         }
         .listStyle(.inset)
-        .navigationTitle("Clé USB")
+        .navigationTitle("USB drive")
         .sheet(isPresented: $showsAdd) { BackupSheet() }
         .sheet(item: $toRestore) { RestoreSheet(backup: $0) }
-        .confirmationDialog("Arrêter cette sauvegarde ?", isPresented: Binding(get: { toRemove != nil }, set: { if !$0 { toRemove = nil } }), presenting: toRemove) { backup in
-            Button("Arrêter la sauvegarde", role: .destructive) { model.backups.remove(backup.id) }
+        .confirmationDialog("Stop this backup?", isPresented: Binding(get: { toRemove != nil }, set: { if !$0 { toRemove = nil } }), presenting: toRemove) { backup in
+            Button("Stop Backup", role: .destructive) { model.backups.remove(backup.id) }
         } message: { _ in
-            Text("Les fichiers déjà copiés restent en place.")
+            Text("The files already copied stay in place.")
         }
     }
 
@@ -69,18 +69,18 @@ struct KeyView: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 if left > 0 {
-                    Text("Contrôle en cours : \(total - left) sur \(total)").monospacedDigit()
+                    Text("Checking: \(total - left) of \(total)").monospacedDigit()
                     ProgressView(value: Double(total - left), total: Double(max(total, 1)))
                 } else {
-                    Text(checked == 0 ? "Aucun fichier contrôlé" : problems == 0 ? "Aucun problème trouvé" : "\(problems) fichier\(problems > 1 ? "s" : "") à revoir")
-                    Text("\(checked) contrôlés sur \(filed.count) : fichiers abîmés, jaquettes manquantes, faux sans perte, longs silences").font(.caption).foregroundStyle(.secondary)
+                    Text(checked == 0 ? "No files checked" : problems == 0 ? "No problems found" : "\(problems) files need attention")
+                    Text("\(checked) checked out of \(filed.count): damaged files, missing covers, fake lossless, long silences").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
             if left > 0 {
-                Button("Arrêter") { model.stopInspection() }
+                Button("Stop") { model.stopInspection() }
             } else {
-                Button("Tout contrôler") { model.inspectAll() }
+                Button("Check Everything") { model.inspectAll() }
                     .disabled(!model.playlists.contains { !model.isOffline($0) && $0.entries.contains(where: \.state.isFiled) })
             }
         }
@@ -105,19 +105,19 @@ private struct ProblemRow: View {
             Spacer()
             Group {
                 if report.isDamaged || report.doubt != nil || report.hasCover {
-                    Button("Remplacer…") { model.manualSearch = ManualSearch(entry: entry, playlistID: playlist.id) }
+                    Button("Replace…") { model.manualSearch = ManualSearch(entry: entry, playlistID: playlist.id) }
                         .disabled(!model.settings.soulseek.enabled || entry.exclusion != nil)
                 } else {
-                    Button("Ajouter la jaquette") { model.rebuild(entry, in: playlist.id) }
+                    Button("Add Cover") { model.rebuild(entry, in: playlist.id) }
                 }
-                Button("Garder tel quel") { model.acceptReport(entry, in: playlist.id) }
+                Button("Keep As Is") { model.acceptReport(entry, in: playlist.id) }
             }
             .controlSize(.small).disabled(isOffline)
         }
         .padding(.vertical, 2)
         .contextMenu {
-            Button("Écouter un extrait") { model.listen(to: entry, in: playlist.id) }.disabled(isOffline)
-            Button("Afficher dans le Finder") { model.reveal(entry, in: playlist.id) }.disabled(isOffline)
+            Button("Play Preview") { model.listen(to: entry, in: playlist.id) }.disabled(isOffline)
+            Button("Show in Finder") { model.reveal(entry, in: playlist.id) }.disabled(isOffline)
         }
     }
 }
@@ -137,26 +137,26 @@ private struct BackupRow: View {
                 Text("\(backup.source.volumeName) → \(backup.target.displayPath)").lineLimit(1).truncationMode(.middle)
                 if case .running(let fraction, let name) = phase {
                     ProgressView(value: fraction)
-                    Text(name.isEmpty ? "Comparaison…" : name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(name.isEmpty ? L("Comparing…") : name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 } else {
                     Text(status(phase)).font(.caption).foregroundStyle(isProblem(phase) ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).lineLimit(3)
                 }
             }
             Spacer()
             if case .finished(let result) = phase, result.suspicious > 0 {
-                Button("Les retirer aussi") { model.backups.start(backup.id, allowsMassRemoval: true) }.controlSize(.small)
-                    .help("Met ces fichiers dans « \(FolderMirror.retiredFolder) »")
+                Button("Remove Them Too") { model.backups.start(backup.id, allowsMassRemoval: true) }.controlSize(.small)
+                    .help("Puts these files in “\(FolderMirror.retiredFolder)”")
             }
-            Toggle("Automatique", isOn: Binding { backup.isAutomatic } set: { model.backups.setAutomatic($0, for: backup.id) })
+            Toggle("Automatic", isOn: Binding { backup.isAutomatic } set: { model.backups.setAutomatic($0, for: backup.id) })
                 .toggleStyle(.checkbox).controlSize(.small)
             if model.backups.isRunning(backup.id) {
-                Button("Arrêter") { model.backups.cancel(backup.id) }.controlSize(.small)
+                Button("Stop") { model.backups.cancel(backup.id) }.controlSize(.small)
             } else {
-                Button("Sauvegarder") { model.backups.start(backup.id) }.controlSize(.small)
-                Button("Restaurer…", action: restore).controlSize(.small).disabled(backup.lastSuccess == nil)
-                    .help("Recrée la clé à partir de cette sauvegarde")
+                Button("Back Up") { model.backups.start(backup.id) }.controlSize(.small)
+                Button("Restore…", action: restore).controlSize(.small).disabled(backup.lastSuccess == nil)
+                    .help("Recreates the drive from this backup")
             }
-            Button("Retirer", systemImage: "minus.circle", action: remove).labelStyle(.iconOnly).buttonStyle(.borderless)
+            Button("Remove", systemImage: "minus.circle", action: remove).labelStyle(.iconOnly).buttonStyle(.borderless)
         }
         .padding(.vertical, 4)
     }
@@ -170,25 +170,25 @@ private struct BackupRow: View {
     }
 
     private func status(_ phase: BackupCenter.Phase?) -> String {
-        let last = backup.lastSuccess.map { "Dernière sauvegarde \($0.formatted(.relative(presentation: .named)))" } ?? "Jamais sauvegardée"
+        let last = backup.lastSuccess.map { L("Last backup \($0.formatted(.relative(presentation: .named)))") } ?? L("Never backed up")
         switch phase {
-        case .waiting: return "En attente"
-        case .connecting: return "Connexion au partage…"
+        case .waiting: return L("Waiting")
+        case .connecting: return L("Connecting to the share…")
         case .failed(let message): return "\(message) \(last)"
         case .finished(let result):
-            if result.suspicious > 0 { return "\(result.suspicious) fichiers ont disparu de la clé. Ils restent dans la sauvegarde." }
-            if result.copied + result.retired == 0 { return "À jour · \(last)" }
-            var text = "\(result.copied) fichiers copiés (\(result.bytes.formatted(.byteCount(style: .file))))"
-            if result.retired > 0 { text += ", \(result.retired) mis de côté" }
+            if result.suspicious > 0 { return L("\(result.suspicious) files have disappeared from the drive. They remain in the backup.") }
+            if result.copied + result.retired == 0 { return L("Up to date · \(last)") }
+            var text = L("\(result.copied) files copied (\(result.bytes.formatted(.byteCount(style: .file))))")
+            if result.retired > 0 { text += L(", \(result.retired) set aside") }
             return text
         case .running, nil: return last
         }
     }
 }
 
-/// L'espace d'une clé, ce qu'il reste à régler avant de l'emporter, son éjection et son formatage.
+/// The space of a drive, what remains to be settled before taking it away, its ejection and its formatting.
 private struct KeySection: View {
-    /// Ce qui oblige à mesurer à nouveau.
+    /// What makes a new measurement necessary.
     private struct Snapshot: Hashable { var url: URL, filed: Int, mounts: Int, isBusy: Bool }
 
     @Environment(AppModel.self) private var model
@@ -204,11 +204,11 @@ private struct KeySection: View {
     var body: some View {
         let playlists = model.playlists(on: volume)
         let snapshot = Snapshot(url: volume.url, filed: playlists.reduce(0) { $0 + Tally($1).done }, mounts: model.mountRevision, isBusy: model.isBusy(volume))
-        // Une image disque en lecture seule, un installateur par exemple, n'a rien à faire ici.
+        // A read-only disk image, an installer for example, has no business here.
         if !isReadOnly || disk?.isErasable == true { section(playlists).task(id: snapshot) { await measure() } } else { Color.clear.frame(height: 0).task { await measure() } }
     }
 
-    /// Une seule lecture à la fois : elle peut attendre longtemps que l'accès à la clé soit autorisé.
+    /// Only one read at a time: it can wait a long time for access to the drive to be allowed.
     private func measure() async {
         guard !isMeasuring else {
             needsMeasure = true
@@ -227,9 +227,9 @@ private struct KeySection: View {
     }
 
     private var facts: String {
-        if usage == nil, disk == nil { return "Lecture de la clé… macOS peut demander l'autorisation d'y accéder." }
+        if usage == nil, disk == nil { return L("Reading the drive… macOS may ask for permission to access it.") }
         var parts: [String] = []
-        if let usage { parts.append("\(StorageBar.size(usage.total - usage.free)) utilisés sur \(StorageBar.size(usage.total))") }
+        if let usage { parts.append(L("\(StorageBar.size(usage.total - usage.free)) used of \(StorageBar.size(usage.total))")) }
         if let disk { parts.append(disk.fileSystem.replacingOccurrences(of: "MS-DOS ", with: "")) }
         return parts.joined(separator: " · ")
     }
@@ -246,7 +246,7 @@ private struct KeySection: View {
                 }
                 if let usage { StorageBar(usage: usage) }
                 if let disk, !disk.isCompatible {
-                    Label(isReadOnly ? "macOS ne peut pas écrire sur cette clé." : "Certaines platines ne liront pas cette clé : le FAT32 avec une table MBR passe partout.",
+                    Label(isReadOnly ? "macOS cannot write to this drive." : "Some players will not read this drive: FAT32 with an MBR table works everywhere.",
                           systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                 }
             }
@@ -263,33 +263,33 @@ private struct KeySection: View {
                 .padding(.vertical, 1)
             }
             HStack {
-                if let step = model.formatting == volume.id ? "Formatage…" : model.preparation {
+                if let step = model.formatting == volume.id ? L("Formatting…") : model.preparation {
                     ProgressView().controlSize(.small)
                     Text(step).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Renommer…") { showsRename = true }
+                Button("Rename…") { showsRename = true }
                     .disabled(isReadOnly || disk == nil || model.isBusy(volume))
-                Button("Formater…") { showsFormat = true }
+                Button("Format…") { showsFormat = true }
                     .disabled(disk?.isErasable != true || model.isBusy(volume))
-                    .help("Efface la clé et la prépare en FAT32 pour tes playlists")
+                    .help("Erases the drive and prepares it as FAT32 for your playlists")
                 if !playlists.isEmpty {
-                    Button("Tout vérifier et sauvegarder") { Task { await model.prepare(volume) } }.disabled(model.preparation != nil || model.formatting != nil)
+                    Button("Check Everything and Back Up") { Task { await model.prepare(volume) } }.disabled(model.preparation != nil || model.formatting != nil)
                 }
-                Button("Éjecter", systemImage: "eject") { Task { await model.eject(volume) } }
+                Button("Eject", systemImage: "eject") { Task { await model.eject(volume) } }
                     .disabled(model.isBusy(volume))
-                    .help(model.isBusy(volume) ? "Un rangement, un contrôle ou une sauvegarde est en cours" : "Éjecte la clé")
+                    .help(model.isBusy(volume) ? "Filing, a check or a backup is in progress" : "Ejects the drive")
             }
             .padding(.vertical, 4)
         } header: {
-            Text(playlists.isEmpty ? "Clé branchée" : "Prête à jouer ?")
+            Text(playlists.isEmpty ? "Drive plugged in" : "Ready to play?")
         }
         .sheet(isPresented: $showsRename) { if let disk { RenameSheet(volume: volume, disk: disk) } }
         .sheet(isPresented: $showsFormat) { if let disk { FormatSheet(volume: volume, disk: disk) } }
     }
 }
 
-/// Choix de la clé à recréer.
+/// Choice of the drive to recreate.
 private struct RestoreSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -300,17 +300,17 @@ private struct RestoreSheet: View {
         let copy = backup.resolveTarget()
         let volumes = model.volumes.filter { volume in copy.map { !Backup.overlap($0, volume.url) } ?? true }
         VStack(alignment: .leading, spacing: 16) {
-            Text("Restaurer « \(backup.source.volumeName) »").font(.title2.bold())
-            Picker("Copier sur la clé", selection: $target) {
-                Text(volumes.isEmpty ? "Aucune clé branchée" : "Choisir…").tag(ExternalVolume?.none)
+            Text("Restore “\(backup.source.volumeName)”").font(.title2.bold())
+            Picker("Copy to the drive", selection: $target) {
+                Text(volumes.isEmpty ? "No drive plugged in" : "Choose…").tag(ExternalVolume?.none)
                 ForEach(volumes) { Text($0.name).tag(Optional($0)) }
             }
-            Text("Tout le contenu de la sauvegarde y est copié. Rien n'est effacé : un fichier différent portant le même nom va dans « \(FolderMirror.retiredFolder) ». Tes playlists et la sauvegarde utiliseront ensuite cette clé.")
+            Text("The whole content of the backup is copied to it. Nothing is erased: a different file with the same name goes to “\(FolderMirror.retiredFolder)”. Your playlists and the backup will then use this drive.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Annuler", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Restaurer") {
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Restore") {
                     if let target, let key = Destination(folder: target.url) { model.backups.restore(backup.id, to: key) }
                     dismiss()
                 }
@@ -322,7 +322,7 @@ private struct RestoreSheet: View {
     }
 }
 
-/// Choix de la clé à sauvegarder et de l'endroit où la copier.
+/// Choice of the drive to back up and of where to copy it.
 private struct BackupSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -332,21 +332,21 @@ private struct BackupSheet: View {
     var body: some View {
         let others = model.volumes.filter { $0 != source }
         VStack(alignment: .leading, spacing: 16) {
-            Text("Nouvelle sauvegarde").font(.title2.bold())
+            Text("New backup").font(.title2.bold())
             Form {
-                Picker("Clé à copier", selection: $source) {
-                    if model.volumes.isEmpty { Text("Aucune clé branchée").tag(ExternalVolume?.none) }
+                Picker("Drive to copy", selection: $source) {
+                    if model.volumes.isEmpty { Text("No drive plugged in").tag(ExternalVolume?.none) }
                     ForEach(model.volumes) { Text($0.name).tag(Optional($0)) }
                 }
-                LabeledContent("Copier vers") {
-                    Menu(target.map(label) ?? "Choisir…") {
+                LabeledContent("Copy to") {
+                    Menu(target.map(label) ?? L("Choose…")) {
                         ForEach(others) { volume in
-                            Button("Clé \(volume.name)", systemImage: "externaldrive") { target = volume.url }
+                            Button("Drive \(volume.name)", systemImage: "externaldrive") { target = volume.url }
                         }
-                        Button("Dossier du Mac ou partage réseau…", systemImage: "folder") {
-                            let panel = AppModel.folderPanel(message: "Où garder la copie de la clé ?")
+                        Button("Folder on the Mac or network share…", systemImage: "folder") {
+                            let panel = AppModel.folderPanel(message: L("Where should the copy of the drive be kept?"))
                             if panel.runModal() == .OK, let url = panel.url, let source {
-                                // La copie a son propre dossier, sans se mélanger au reste.
+                                // The copy has its own folder, without mixing with the rest.
                                 target = url.lastPathComponent == source.name ? url : url.appendingPathComponent(source.name, isDirectory: true)
                             }
                         }
@@ -354,13 +354,13 @@ private struct BackupSheet: View {
                     .disabled(source == nil)
                 }
             }
-            Text("Toute la clé est copiée, base rekordbox comprise. Sur une deuxième clé, les fichiers déjà présents ne sont pas effacés.")
+            Text("The whole drive is copied, rekordbox database included. On a second drive, files already present are not erased.")
                 .font(.callout).foregroundStyle(.secondary)
             if let problem { Label(problem, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
             HStack {
                 Spacer()
-                Button("Annuler", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Ajouter", action: submit).keyboardShortcut(.defaultAction)
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Add", action: submit).keyboardShortcut(.defaultAction)
                     .disabled(source == nil || target == nil || problem != nil)
             }
         }
@@ -372,14 +372,14 @@ private struct BackupSheet: View {
 
     private var problem: String? {
         guard let source, let target else { return nil }
-        return Backup.overlap(source.url, target) ? "La copie ne peut pas être sur la clé elle-même." : nil
+        return Backup.overlap(source.url, target) ? L("The copy cannot be on the drive itself.") : nil
     }
 
     private func label(_ url: URL) -> String { Destination(folder: url)?.displayPath ?? url.path }
 
     private func submit() {
         guard let source, let target, let from = Destination(folder: source.url), let to = Destination(folder: target) else { return }
-        // Le dossier de la copie n'existe pas encore : le partage se lit sur son parent.
+        // The folder of the copy does not exist yet: the share is read from its parent.
         let remote = Backup.remoteURL(of: URL(fileURLWithPath: to.volumePath))
         model.backups.add(Backup(source: from, target: to, remoteURL: remote))
         dismiss()
@@ -388,13 +388,14 @@ private struct BackupSheet: View {
 
 extension FileReport {
     var summary: String {
-        if isDamaged { return "Fichier abîmé ou incomplet" }
+        if isDamaged { return L("Damaged or incomplete file") }
         var parts: [String] = []
-        if let doubt { parts.append("Faux sans perte probable, \(doubt)") }
-        if !hasCover { parts.append("Jaquette manquante") }
+        if let doubt { parts.append(L("Probably fake lossless, \(doubt)")) }
+        if !hasCover { parts.append(L("Missing cover")) }
         if hasLongSilence {
-            let ends = [("au début", leadingSilence ?? 0, 3.0), ("à la fin", trailingSilence ?? 0, 6.0)].filter { $0.1 >= $0.2 }
-            parts.append("Silence de " + ends.map { "\(Int($0.1.rounded())) s \($0.0)" }.joined(separator: " et "))
+            let start = leadingSilence ?? 0, end = trailingSilence ?? 0
+            if start >= 3 { parts.append(L("\(Int(start.rounded())) s of silence at the start")) }
+            if end >= 6 { parts.append(L("\(Int(end.rounded())) s of silence at the end")) }
         }
         return parts.joined(separator: " · ")
     }

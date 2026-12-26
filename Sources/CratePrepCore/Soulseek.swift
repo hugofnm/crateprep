@@ -2,16 +2,16 @@ import Foundation
 
 public enum SoulseekError: LocalizedError {
     case notConfigured, connectionFailed, searchFailed, downloadFailed, invalidResponse
-    /// Refus de slskd, avec son message.
+    /// Refusal from slskd, with its message.
     case server(String)
 
     public var errorDescription: String? {
         switch self {
-        case .notConfigured: "Soulseek n'est pas configuré. Renseigne l'adresse et la clé API de slskd dans les réglages."
-        case .connectionFailed: "Impossible de joindre slskd. Vérifie qu'il tourne et que l'adresse est correcte."
-        case .searchFailed: "La recherche Soulseek a échoué."
-        case .downloadFailed: "Le téléchargement Soulseek a échoué."
-        case .invalidResponse: "Réponse inattendue de slskd."
+        case .notConfigured: L("Soulseek is not configured. Enter the slskd address and API key in the settings.")
+        case .connectionFailed: L("slskd cannot be reached. Check that it is running and that the address is correct.")
+        case .searchFailed: L("The Soulseek search failed.")
+        case .downloadFailed: L("The Soulseek download failed.")
+        case .invalidResponse: L("Unexpected response from slskd.")
         case .server(let message): message
         }
     }
@@ -49,39 +49,39 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
     public var password = ""
     public var preferredFormats: [AudioPreference] = [.flac, .mp3]
     public var minBitrate = 256
-    /// Convertit un format équivalent au format voulu : sur Soulseek quand personne n'a mieux, et dans le dossier surveillé.
+    /// Converts an equivalent format to the wanted one: on Soulseek when nobody has better, and in the watched folder.
     public var convertsFormats = true
-    /// Allège les fichiers sans perte téléchargés ou pris dans le dossier surveillé.
+    /// Slims down lossless files downloaded or taken from the watched folder.
     public var losslessQuality = LosslessQuality.compatible
-    /// Débit des MP3 et AAC créés par conversion.
+    /// Bitrate of the MP3 and AAC files created by conversion.
     public var conversionBitrate = 320
-    /// Un MP3 regonflé en FLAC ou AIFF est écarté si un autre utilisateur a mieux.
+    /// An MP3 inflated to FLAC or AIFF is discarded if another user has better.
     public var rejectsFakes = true
     public var autoDownload = false
-    /// Cherche à nouveau, une fois par jour, les morceaux introuvables.
+    /// Searches again, once a day, for tracks that were not found.
     public var retriesDaily = true
-    /// Bloque celui qui a envoyé un faux « sans perte » que l'utilisateur refuse.
+    /// Blocks whoever sent a fake lossless file that the user rejects.
     public var blocksFakeSenders = true
-    /// Utilisateurs dont on ne veut plus rien.
+    /// Users from whom nothing is wanted any more.
     public var blockedUsers: [String] = []
-    /// Recherches lancées en même temps.
+    /// Searches run at the same time.
     public var maxSearches = 3
-    /// Téléchargements demandés en même temps, file d'attente des autres utilisateurs comprise.
+    /// Downloads requested at the same time, including waiting in other users' queues.
     public var maxDownloads = 3
-    /// Secondes entre deux lancements, pour les recherches comme pour les téléchargements.
+    /// Seconds between two starts, for searches as well as downloads.
     public var cooldown = 5
-    /// Minutes passées dans la file d'un utilisateur avant d'en essayer un autre.
+    /// Minutes spent in a user's queue before trying another one.
     public var queueTimeout = 3
-    /// Utilisateurs essayés avant d'abandonner un morceau.
+    /// Users tried before giving up on a track.
     public var maxSources = 5
     public var cacheFolder = URL.cachesDirectory.appendingPathComponent("CratePrep").path
-    /// Partage un dossier tampon, complété jusqu'à `bufferCount` fichiers.
+    /// Shares a buffer folder, topped up to `bufferCount` files.
     public var sharesBuffer = true
-    public var bufferFolder = URL.applicationSupportDirectory.appendingPathComponent("CratePrep/Dossier tampon").path
+    public var bufferFolder = LegacyFolder.url("Buffer folder", formerly: "Dossier tampon", in: URL.applicationSupportDirectory.appendingPathComponent("CratePrep").path).path
     public var bufferCount = 15
-    /// Dossier personnel partagé en plus, si on le choisit.
+    /// Personal folder shared as well, if one is chosen.
     public var sharedFolder: String?
-    /// Partage aussi les dossiers des playlists rangées sur une clé, tant qu'elle est branchée.
+    /// Also shares the folders of the playlists filed on a drive, as long as it is plugged in.
     public var sharesPlaylists = false
 
     public init() {}
@@ -90,7 +90,7 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
         ConversionRules(formats: convertsFormats ? preferredFormats : [], lossless: losslessQuality, bitrate: conversionBitrate)
     }
 
-    /// Un réglage absent d'une ancienne sauvegarde prend sa valeur par défaut.
+    /// A setting missing from an old save takes its default value.
     public init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         func read<T: Decodable>(_ key: CodingKeys, _ value: inout T) throws {
@@ -123,13 +123,13 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// Limite le nombre d'opérations simultanées et espace leurs départs.
+/// Limits the number of simultaneous operations and spaces out their starts.
 public struct LaunchGate: Sendable {
     private var lastStart: Date?
 
     public init() {}
 
-    /// Réserve un départ s'il est permis maintenant.
+    /// Reserves a start if it is allowed now.
     public mutating func start(active: Int, limit: Int, cooldown: Int, now: Date = Date()) -> Bool {
         guard active < limit else { return false }
         if let lastStart, now.timeIntervalSince(lastStart) < Double(cooldown) { return false }
@@ -139,7 +139,7 @@ public struct LaunchGate: Sendable {
 }
 
 public enum SoulseekQuery {
-    /// Recherches à essayer dans l'ordre : le titre complet, puis sans les mentions qui bloquent souvent la recherche.
+    /// Searches to try in order: the full title, then without the mentions that often block the search.
     public static func variants(for track: Track) -> [String] {
         let full = clean("\(track.artist) \(track.title)")
         let (artist, title) = simplified(track)
@@ -147,7 +147,7 @@ public enum SoulseekQuery {
         return short.isEmpty || short == full ? [full] : [full, short]
     }
 
-    /// Recherches de dernier recours : le titre seul, puis l'artiste seul. Leurs résultats demandent un tri plus strict (`broad`).
+    /// Last-resort searches: the title alone, then the artist alone. Their results require stricter sorting (`broad`).
     public static func fallbacks(for track: Track) -> [String] {
         let (artist, title) = simplified(track)
         var seen = Set(variants(for: track).map { $0.lowercased() })
@@ -155,7 +155,7 @@ public enum SoulseekQuery {
     }
 
     private static func simplified(_ track: Track) -> (artist: String, title: String) {
-        // Un remix reste indiqué : sans lui, on trouverait un autre morceau.
+        // A remix remains indicated: without it, another track would be found.
         let title = track.title
             .replacingOccurrences(of: #"[\(\[][^\)\]]*\b(feat|ft|featuring|with|radio edit|original mix|remaster(ed)?)\b[^\)\]]*[\)\]]"#,
                                   with: " ", options: [.regularExpression, .caseInsensitive])
@@ -166,12 +166,12 @@ public enum SoulseekQuery {
         return (artist, title)
     }
 
-    /// Recherche de la version longue, `nil` si le titre en désigne déjà une.
+    /// Search for the extended version, `nil` if the title already refers to one.
     public static func extended(for track: Track) -> String? {
         Track.isExtended(track.title) ? nil : variants(for: track).last.map { "\($0) extended" }
     }
 
-    /// Sur Soulseek, un mot précédé d'un tiret est exclu de la recherche.
+    /// On Soulseek, a word preceded by a hyphen is excluded from the search.
     private static func clean(_ text: String) -> String {
         text.replacingOccurrences(of: #"[-–—\(\)\[\],&/\\:;"*!?]+"#, with: " ", options: .regularExpression)
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -185,10 +185,10 @@ public struct SlskdSearchResponse: Decodable, Sendable {
     public var searchText: String?
     public var state: String?
     public var responses: [SlskdPeerResponse]?
-    /// Fichiers reçus jusqu'ici, connu avant la fin de la recherche.
+    /// Files received so far, known before the end of the search.
     public var fileCount: Int?
 
-    /// slskd combine les états, par exemple « Completed, TimedOut ».
+    /// slskd combines states, for example "Completed, TimedOut".
     public var isCompleted: Bool { state?.contains("Completed") == true }
 
     enum CodingKeys: String, CodingKey {
@@ -217,7 +217,7 @@ public struct SlskdFile: Codable, Equatable, Sendable {
     }
 
     public var displayName: String {
-        // Les chemins Soulseek suivent la forme de Windows.
+        // Soulseek paths follow the Windows form.
         filename.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? filename
     }
 }
@@ -229,13 +229,13 @@ public struct SlskdTransfer: Decodable, Sendable {
     public var state: String
     public var bytesTransferred: Int64?
     public var size: Int64?
-    /// Octets par seconde.
+    /// Bytes per second.
     public var averageSpeed: Double?
     public var placeInQueue: Int?
-    /// Motif de l'échec.
+    /// Reason for the failure.
     public var exception: String?
 
-    /// slskd combine les états, par exemple « Completed, Rejected ».
+    /// slskd combines states, for example "Completed, Rejected".
     public var isCompleted: Bool { state.contains("Completed") }
     public var isSucceeded: Bool { isCompleted && state.contains("Succeeded") }
     public var isInProgress: Bool { state.contains("InProgress") }
@@ -243,16 +243,16 @@ public struct SlskdTransfer: Decodable, Sendable {
     public var failureReason: String {
         let text = exception ?? ""
         func has(_ words: String) -> Bool { text.localizedCaseInsensitiveContains(words) }
-        if has("share") && !has("shared file") { return "refusé, il faut partager des fichiers (« \(text) »)" }
-        if has("too many") { return "refusé, trop de demandes (« \(text) »)" }
-        if has("connection closed") || has("connection reset") { return "connexion coupée par l'utilisateur" }
-        if state.contains("Rejected") { return "refusé (« \(text) »)" }
-        if state.contains("TimedOut") || has("timed out") { return "l'utilisateur ne répond pas" }
+        if has("share") && !has("shared file") { return L("refused, files must be shared (“\(text)”)") }
+        if has("too many") { return L("refused, too many requests (“\(text)”)") }
+        if has("connection closed") || has("connection reset") { return L("connection dropped by the user") }
+        if state.contains("Rejected") { return L("refused (“\(text)”)") }
+        if state.contains("TimedOut") || has("timed out") { return L("the user is not responding") }
         return text.isEmpty ? state : text
     }
 }
 
-/// slskd range les transferts par utilisateur, puis par dossier.
+/// slskd groups transfers by user, then by folder.
 struct SlskdUserTransfers: Decodable {
     struct Directory: Decodable { var files: [SlskdTransfer]? }
     var directories: [Directory]?
@@ -323,7 +323,7 @@ public actor SlskdClient {
         }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(files)
-        // slskd joint d'abord l'utilisateur, ce qui peut être long.
+        // slskd contacts the user first, which can take a while.
         request.timeoutInterval = 60
         let (data, response) = try await session.data(for: request)
         try Self.check(response, data, or: .downloadFailed)
@@ -337,23 +337,23 @@ public actor SlskdClient {
             .flatMap { $0.directories ?? [] }.flatMap { $0.files ?? [] }
     }
 
-    /// Annule le transfert et l'efface de la liste de slskd. Un fichier déjà terminé reste sur le disque.
+    /// Cancels the transfer and removes it from the slskd list. A file already finished stays on disk.
     public func removeDownload(_ transfer: SlskdTransfer, connection: SlskdConnection) async {
         await remove(transfer, from: "downloads", connection: connection)
     }
 
     private func remove(_ transfer: SlskdTransfer, from list: String, connection: SlskdConnection) async {
         let path = "/api/v0/transfers/\(list)/\(Self.escape(transfer.username))/\(transfer.id)"
-        // Un transfert en cours doit d'abord être annulé, puis effacé.
+        // A transfer in progress must first be cancelled, then removed.
         for _ in 0..<(transfer.isCompleted ? 1 : 2) {
             guard let request = makeRequest(connection, path: "\(path)?remove=true", method: "DELETE") else { return }
             _ = try? await session.data(for: request)
         }
     }
 
-    // MARK: - Partages
+    // MARK: - Shares
 
-    /// Relit les dossiers partagés. slskd remarque de lui-même un changement de configuration, en quelques secondes.
+    /// Reads the shared folders again. slskd notices a configuration change by itself, within a few seconds.
     public func rescanShares(afterChange: Bool, connection: SlskdConnection) async throws {
         if afterChange {
             for _ in 0..<20 {
@@ -365,7 +365,7 @@ public actor SlskdClient {
         request.timeoutInterval = 60
         for attempt in 1... {
             let (data, response) = try await session.data(for: request)
-            // 409 : une lecture est déjà en cours, peut-être avec l'ancienne liste.
+            // 409: a scan is already running, perhaps with the old list.
             if (response as? HTTPURLResponse)?.statusCode == 409, attempt < 30 {
                 try await Task.sleep(for: .seconds(1))
                 continue
@@ -384,7 +384,7 @@ public actor SlskdClient {
         _ = try? await session.data(for: request)
     }
 
-    /// Arrête les envois de fichiers de ces dossiers partagés.
+    /// Stops the uploads of files from these shared folders.
     public func cancelUploads(from aliases: [String], connection: SlskdConnection) async {
         guard let request = makeRequest(connection, path: "/api/v0/transfers/uploads"), let (data, _) = try? await session.data(for: request),
               let users = try? JSONDecoder().decode([SlskdUserTransfers].self, from: data) else { return }
@@ -402,7 +402,7 @@ public actor SlskdClient {
         return try? JSONDecoder().decode(Application.self, from: data).shares
     }
 
-    /// `false` pendant une coupure entre slskd et le serveur Soulseek.
+    /// `false` during an interruption between slskd and the Soulseek server.
     public func isLoggedIn(connection: SlskdConnection) async -> Bool {
         struct Server: Decodable { var isLoggedIn: Bool }
         guard var request = makeRequest(connection, path: "/api/v0/server") else { return false }
@@ -443,15 +443,15 @@ public enum SlskdPicker {
         public var file: SlskdFile
         public var score: Double
         public var freeSlots: Bool
-        /// Format dans lequel le fichier sera converti.
+        /// Format the file will be converted to.
         public var conversion: AudioPreference?
-        /// Rang du format voulu, puis conversion : un critère passe avant la note.
+        /// Rank of the wanted format, then conversion: a criterion that comes before the score.
         var tier: Int
-        /// Ce qui empêche d'être sûr du fichier : l'utilisateur tranche.
+        /// What prevents being sure of the file: the user decides.
         public var doubt: String?
     }
 
-    /// Rang du format et conversion éventuelle ; `nil` si le format n'est pas voulu.
+    /// Rank of the format and conversion if any; `nil` if the format is not wanted.
     private static func placement(of ext: String, _ preferences: SoulseekSettings) -> (tier: Int, conversion: AudioPreference?)? {
         let formats = preferences.preferredFormats
         if formats.isEmpty { return (0, nil) }
@@ -461,7 +461,7 @@ public enum SlskdPicker {
         return (rank * 2 + 1, formats[rank])
     }
 
-    /// Tous les fichiers audio trouvés, les plus sûrs d'abord, avec ce qui cloche pour chacun : rien n'est écarté.
+    /// Every audio file found, the surest first, with what is wrong with each: nothing is left out.
     public static func hits(from responses: [SlskdPeerResponse], track: Track, preferences: SoulseekSettings) -> [SoulseekHit] {
         let found = responses.filter { !preferences.blockedUsers.contains($0.username) }.flatMap { peer in
             (peer.files ?? []).filter { AudioFormat.knownExtensions.contains($0.fileExtension) }.map { (peer, $0) }
@@ -477,28 +477,28 @@ public enum SlskdPicker {
             var warnings: [String] = []
             switch verdict {
             case .certain: break
-            case _ where problem == .title: warnings.append("Titre ou artiste différent")
-            case _ where problem == .version: warnings.append("Version peut-être différente")
-            case .review("Durée illisible"), nil: break
-            // Le nom d'artiste est souvent dans le dossier seulement.
-            case .review("Artiste à confirmer") where artist.isSubset(of: TextNormalizer.tokens(file.filename)): break
+            case _ where problem == .title: warnings.append(L("Different title or artist"))
+            case _ where problem == .version: warnings.append(L("Possibly a different version"))
+            case .review(L("Unreadable duration")), nil: break
+            // The artist name is often only in the folder.
+            case .review(L("Artist to confirm")) where artist.isSubset(of: TextNormalizer.tokens(file.filename)): break
             case .review(let reason): warnings.append(reason)
             }
-            if place == nil { warnings.append("Format non voulu") }
+            if place == nil { warnings.append(L("Unwanted format")) }
             let source = Scored(username: peer.username, file: file, score: Double(peer.uploadSpeed ?? 0), freeSlots: peer.hasFreeUploadSlot == true,
                                 conversion: place?.conversion, tier: place?.tier ?? 90)
             var hit = SoulseekHit(source: source, warnings: warnings, speed: peer.uploadSpeed ?? 0, queue: peer.queueLength ?? 0)
-            if !hit.isLossless, hit.bitrate > 0, hit.bitrate < preferences.minBitrate { hit.warnings.append("Débit trop bas") }
+            if !hit.isLossless, hit.bitrate > 0, hit.bitrate < preferences.minBitrate { hit.warnings.append(L("Bitrate too low")) }
             return seen.insert(hit.id).inserted ? hit : nil
         }
         .sorted {
-            // Une file d'attente passe après un envoi immédiat du même format.
+            // A queue comes after an immediate upload of the same format.
             ($0.warnings.count, $0.source.tier, $0.source.freeSlots ? 0 : 1, -$0.speed, $0.id)
                 < ($1.warnings.count, $1.source.tier, $1.source.freeSlots ? 0 : 1, -$1.speed, $1.id)
         }
     }
 
-    /// Choisit le meilleur fichier parmi les résultats, selon les préférences de format et de débit.
+    /// Picks the best file among the results, according to format and bitrate preferences.
     public static func bestFile(
         from responses: [SlskdPeerResponse],
         track: Track,
@@ -507,45 +507,45 @@ public enum SlskdPicker {
         ranked(from: responses, track: track, preferences: preferences).first
     }
 
-    /// Écart de durée toléré, en secondes, quand la recherche ne portait que sur le titre ou l'artiste.
+    /// Accepted duration gap, in seconds, when the search was only about the title or the artist.
     static let strictGap = 3.0
 
-    /// Ce qui rattache un fichier au morceau : 0 pour l'artiste (dossier ou nom du fichier), 1 pour l'album (dossier), `nil` sinon.
+    /// What ties a file to the track: 0 for the artist (folder or file name), 1 for the album (folder), `nil` otherwise.
     static func evidence(in file: SlskdFile, for track: Track) -> Int? {
         func phrase(_ text: String) -> String { " \(TextNormalizer.normalize(text)) " }
         let folders = file.filename.split(whereSeparator: { $0 == "\\" || $0 == "/" }).dropLast().map { phrase($0.replacingOccurrences(of: "_", with: " ")) }
         let title = phrase(track.title)
         let artists = ([track.artist] + TrackMatcher.artists(track.artist)).map(phrase).filter { $0 != "  " }
         if artists.contains(where: { artist in folders.contains { $0.contains(artist) } }) { return 0 }
-        // Dans le nom du fichier, un artiste qui figure aussi dans le titre ne prouve rien.
+        // In the file name, an artist that also appears in the title proves nothing.
         let name = phrase((file.displayName as NSString).deletingPathExtension.replacingOccurrences(of: "_", with: " "))
         if artists.contains(where: { name.contains($0) && !title.contains($0) }) { return 0 }
-        // Un album qui porte le nom du morceau ne dit rien de plus que le titre.
+        // An album named after the track says nothing more than the title.
         let album = phrase(track.album.replacingOccurrences(of: #"\s*([-\(\[]\s*)?\b(single|ep)\b[\)\]]?\s*$"#, with: "", options: [.regularExpression, .caseInsensitive]))
         guard album != "  ", !title.contains(album) else { return nil }
         return folders.contains { $0.contains(album) } ? 1 : nil
     }
 
-    /// Juge un fichier trouvé par une recherche large. `penalty` classe les doutes entre eux ; `nil` si trop peu de choses concordent.
+    /// Judges a file found by a broad search. `penalty` ranks doubts among themselves; `nil` if too few things match.
     static func judge(_ file: SlskdFile, for track: Track) -> (penalty: Int, doubt: String?)? {
         let evidence = evidence(in: file, for: track)
         let wanted = track.duration.flatMap { $0 > 0 ? $0 : nil }, length = file.length.flatMap { $0 > 0 ? Double($0) : nil }
         let doubt = lengthDoubt(length, for: track)
-        guard let evidence else { return doubt == nil ? (6000, "Artiste à confirmer") : nil }
+        guard let evidence else { return doubt == nil ? (6000, L("Artist to confirm")) : nil }
         guard let doubt else { return (evidence * 1000, nil) }
         guard let wanted, let length else { return (2000 + evidence * 1000, doubt) }
         return abs(length - wanted) <= 30 ? (4000 + evidence * 1000, doubt) : nil
     }
 
-    /// `nil` quand la durée confirme le morceau.
+    /// `nil` when the duration confirms the track.
     public static func lengthDoubt(_ length: Double?, for track: Track) -> String? {
-        guard let wanted = track.duration, wanted > 0, let length else { return "Durée inconnue" }
-        return abs(length - wanted) <= strictGap ? nil : "Durée différente (\(TrackMatcher.format(length)) au lieu de \(TrackMatcher.format(wanted)))"
+        guard let wanted = track.duration, wanted > 0, let length else { return L("Unknown duration") }
+        return abs(length - wanted) <= strictGap ? nil : L("Different duration (\(TrackMatcher.format(length)) instead of \(TrackMatcher.format(wanted)))")
     }
 
-    /// Les meilleurs fichiers dans l'ordre, un seul par utilisateur : chacun sert de recours au précédent.
-    /// `broad` : la recherche ne portait que sur le titre ou l'artiste. Les fichiers douteux suivent alors les sûrs, avec leur `doubt`.
-    /// `refused` : tailles des fichiers déjà refusés pour ce morceau.
+    /// The best files in order, only one per user: each serves as a fallback for the previous one.
+    /// `broad`: the search was only about the title or the artist. Doubtful files then follow the sure ones, with their `doubt`.
+    /// `refused`: sizes of the files already rejected for this track.
     public static func ranked(
         from responses: [SlskdPeerResponse],
         track: Track,
@@ -567,13 +567,13 @@ public enum SlskdPicker {
 
                 var score = 0.0, doubt: String?
 
-                // Le format voulu, sinon un équivalent à convertir, avant de passer au format suivant.
+                // The wanted format, otherwise an equivalent to convert, before moving to the next format.
                 guard let place = placement(of: ext, preferences) else { continue }
                 var tier = place.tier
-                // Une très longue file d'attente ne vaut pas mieux que le format suivant.
+                // A very long queue is no better than the next format.
                 if !freeSlots, (peer.queueLength ?? 0) > 50 { tier += 100 }
 
-                // Recherche large : la durée et le dossier doivent confirmer le morceau.
+                // Broad search: the duration and the folder must confirm the track.
                 if broad {
                     guard let verdict = judge(file, for: track) else { continue }
                     tier += verdict.penalty
@@ -593,7 +593,7 @@ public enum SlskdPicker {
                 if let trackDuration = track.duration, let fileDuration = file.length, fileDuration > 0 {
                     let gap = Double(fileDuration) - trackDuration
                     if extended {
-                        // Une version longue dure plus longtemps ; au-delà, c'est un mix entier.
+                        // An extended version lasts longer; beyond that, it is a whole mix.
                         if gap < -10 || gap > 420 { continue }
                     } else {
                         if abs(gap) > 30 { continue } // too different, skip
@@ -622,19 +622,19 @@ public enum SlskdPicker {
         return best(candidates)
     }
 
-    /// Du meilleur au moins bon, un seul fichier par utilisateur.
+    /// From best to worst, only one file per user.
     public static func best(_ candidates: [Scored]) -> [Scored] {
         var users: Set<String> = []
         return candidates.sorted { ($1.tier, $0.score) > ($0.tier, $1.score) }.filter { users.insert($0.username).inserted }
     }
 }
 
-/// Un résultat de la recherche manuelle.
+/// A result of the manual search.
 public struct SoulseekHit: Identifiable, Sendable {
     public var source: SlskdPicker.Scored
-    /// Ce qui aurait fait hésiter ou renoncer l'app.
+    /// What would have made the app hesitate or give up.
     public var warnings: [String]
-    /// Octets par seconde.
+    /// Bytes per second.
     public var speed: Int
     public var queue: Int
 
@@ -647,8 +647,8 @@ public struct SoulseekHit: Identifiable, Sendable {
     public var isLossless: Bool { ["FLAC", "WAV", "AIFF", "AIF"].contains(format) }
     public var size: Int64 { source.file.size ?? 0 }
     public var length: Int { source.file.length ?? 0 }
-    /// En kbps, estimé d'après la taille si l'utilisateur ne l'annonce pas.
+    /// In kbps, estimated from the size if the user does not announce it.
     public var bitrate: Int { source.file.bitRate ?? (length > 0 ? Int(size) * 8 / length / 1000 : 0) }
-    /// Un envoi immédiat d'abord, puis les files les plus courtes.
+    /// An immediate upload first, then the shortest queues.
     public var wait: Int { source.freeSlots ? 0 : queue + 1 }
 }

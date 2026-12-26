@@ -1,36 +1,36 @@
 import Accelerate
 import AVFoundation
 
-/// Repère un MP3 ou un AAC réenregistré en FLAC, AIFF ou WAV : la compression coupe net les aigus, et rien ne les ramène.
+/// Spots an MP3 or AAC re-recorded as FLAC, AIFF or WAV: compression cuts the treble sharply, and nothing brings it back.
 public enum SpectrumCheck {
-    /// Une chute brutale des aigus.
+    /// A sudden drop in the treble.
     public struct Cliff: Sendable, Equatable {
-        /// En Hz.
+        /// In Hz.
         public var frequency: Double
-        /// Écart en décibels entre juste avant et juste après.
+        /// Gap in decibels between just before and just after.
         public var drop: Double
     }
 
-    /// Décrit la coupure d'un faux « sans perte », `nil` si rien n'est suspect.
+    /// Describes the cutoff of a fake lossless file, `nil` if nothing is suspicious.
     ///
-    /// Mesuré sur de vrais morceaux : un MP3 chute de 30 dB ou plus, à 20,25 kHz au plus ; un original, de 15 dB au plus.
-    /// Un AAC à 256 kbps garde tous ses aigus et passe inaperçu.
+    /// Measured on real tracks: an MP3 drops by 30 dB or more, at 20.25 kHz at most; an original, by 15 dB at most.
+    /// An AAC at 256 kbps keeps all its treble and goes unnoticed.
     public static func fakeLossless(_ url: URL) -> String? {
         guard ["flac", "wav", "aiff", "aif"].contains(url.pathExtension.lowercased()),
               let cliff = (try? cliff(in: url)) ?? nil, cliff.frequency <= 20_250, cliff.drop >= 20 else { return nil }
         let bitrate = cliff.frequency < 17_800 ? "128" : cliff.frequency < 19_100 ? "192" : cliff.frequency < 19_800 ? "256" : "320"
-        let kilohertz = (cliff.frequency / 1000).formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: "fr_FR")))
-        return "aigus coupés à \(kilohertz) kHz, comme un MP3 à \(bitrate) kbps"
+        let kilohertz = (cliff.frequency / 1000).formatted(.number.precision(.fractionLength(0...1)))
+        return L("treble cut at \(kilohertz) kHz, like an MP3 at \(bitrate) kbps")
     }
 
     private static let size = 8192
     private static let step = 250.0
 
-    /// La plus forte chute au-dessus de 14 kHz, `nil` si le son est trop court ou l'échantillonnage trop bas.
+    /// The sharpest drop above 14 kHz, `nil` if the sound is too short or the sample rate too low.
     static func cliff(in url: URL) throws -> Cliff? {
         guard let bands = try bands(of: url), bands.count > 62 else { return nil }
         var best: Cliff?
-        // Au-delà, c'est la limite normale d'un CD.
+        // Beyond that, it is the normal limit of a CD.
         for i in Int(14_000 / step)..<min(bands.count - 4, 87) {
             let before = bands[(i - 3)..<i].reduce(0, +) / 3, after = bands[(i + 1)...(i + 3)].reduce(0, +) / 3
             if before - after > best?.drop ?? 0 { best = Cliff(frequency: Double(i) * step, drop: before - after) }
@@ -38,7 +38,7 @@ public enum SpectrumCheck {
         return best
     }
 
-    /// Énergie moyenne par bande de 250 Hz, en décibels, sur des passages répartis dans tout le morceau.
+    /// Average energy per 250 Hz band, in decibels, over passages spread across the whole track.
     static func bands(of url: URL) throws -> [Double]? {
         let file = try AVAudioFile(forReading: url), rate = file.processingFormat.sampleRate
         let windows = 240
@@ -60,7 +60,7 @@ public enum SpectrumCheck {
             let half = size / 2, real = Array(output.real[..<half]), imaginary = Array(output.imaginary[..<half])
             spectra.append((energy, vDSP.add(vDSP.square(real), vDSP.square(imaginary))))
         }
-        // Les passages calmes n'ont pas d'aigus à comparer.
+        // Quiet passages have no treble to compare.
         spectra.sort { $0.energy > $1.energy }
         let loud = spectra.prefix(max(1, spectra.count / 2))
         guard loud.count >= 10 else { return nil }

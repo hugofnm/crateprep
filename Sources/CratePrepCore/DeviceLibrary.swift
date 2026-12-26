@@ -1,9 +1,9 @@
 import Foundation
 
-/// `export.pdb`, la bibliothèque de la clé que lisent la plupart des platines.
+/// `export.pdb`, the drive library read by most players.
 ///
-/// Le fichier est une suite de pages de 4 Ko. Chaque table est une chaîne de pages : la première sert d'index, les suivantes portent
-/// les lignes au début et leurs positions à la fin, par groupes de seize. Format décrit sur djl-analysis.deepsymmetry.org.
+/// The file is a sequence of 4 KB pages. Each table is a chain of pages: the first serves as an index, the next ones hold
+/// the rows at the start and their positions at the end, in groups of sixteen. Format described on djl-analysis.deepsymmetry.org.
 final class DeviceLibrary: KeyLibrary {
     enum Table: Int, CaseIterable { case tracks = 0, genres, artists, albums, keys = 5, playlists = 7, entries = 8, artworks = 13 }
 
@@ -12,9 +12,9 @@ final class DeviceLibrary: KeyLibrary {
     private static let pageSize = 4096, header = 40, none = 0x03FF_FFFF
     private static let historyEntries = 12
     private(set) var bytes: [UInt8]
-    /// Position, dans l'en-tête, de la description de chaque table.
+    /// Position, in the header, of the description of each table.
     private var pointers: [Int: Int] = [:]
-    /// Lignes touchées depuis l'ouverture, par page.
+    /// Rows touched since opening, per page.
     private var touched: [Int: Set<Int>] = [:]
     var isChanged: Bool { !touched.isEmpty }
 
@@ -36,7 +36,7 @@ final class DeviceLibrary: KeyLibrary {
     private func set32(_ i: Int, _ value: Int) { bytes.replaceSubrange(i..<i + 4, with: [UInt8].le32(value)) }
 
     private func isData(_ page: Int) -> Bool { bytes[page * Self.pageSize + 27] & 0x40 == 0 }
-    /// Lignes jamais écrites dans la page, effacées comprises, et lignes encore présentes.
+    /// Rows ever written in the page, deleted ones included, and rows still present.
     private func counts(_ page: Int) -> (all: Int, present: Int) {
         let packed = u32(page * Self.pageSize + 24) & 0xFF_FFFF
         return (packed & 0x1FFF, packed >> 13)
@@ -45,13 +45,13 @@ final class DeviceLibrary: KeyLibrary {
         let packed = counts.all | counts.present << 13, at = page * Self.pageSize + 24
         bytes.replaceSubrange(at..<at + 3, with: [UInt8].le32(packed).prefix(3))
     }
-    /// Fin d'un groupe de seize lignes : les positions la précèdent, en remontant.
+    /// End of a group of sixteen rows: the positions precede it, going backwards.
     private func group(_ place: Place) -> Int { (place.page + 1) * Self.pageSize - 36 * (place.index / 16) }
     private func isPresent(_ place: Place) -> Bool { u16(group(place) - 4) >> (place.index % 16) & 1 == 1 }
     private func row(_ place: Place) -> Int { place.page * Self.pageSize + Self.header + u16(group(place) - 6 - 2 * (place.index % 16)) }
     private static func indexSize(_ rows: Int) -> Int { rows * 2 + (rows + 15) / 16 * 4 }
 
-    /// Les pages d'une table, dans l'ordre.
+    /// The pages of a table, in order.
     private func pages(_ table: Int) throws -> [Int] {
         guard let pointer = pointers[table] else { return [] }
         let last = u32(pointer + 12)
@@ -81,7 +81,7 @@ final class DeviceLibrary: KeyLibrary {
 
     private func places(_ table: Table) throws -> [Place] { try places(table.rawValue) }
 
-    /// Ajoute une ligne à la fin de la table. `make` reçoit le rang de la ligne dans sa page.
+    /// Adds a row at the end of the table. `make` receives the rank of the row in its page.
     private func append(to table: Table, _ make: (Int) -> [UInt8]) throws {
         let pointer = pointers[table.rawValue]!
         var page = u32(pointer + 12)
@@ -92,7 +92,7 @@ final class DeviceLibrary: KeyLibrary {
         }
         if !isData(page) || !fits() {
             page = try addPage(to: table)
-            guard fits() else { throw RekordboxError.unreadable("morceau trop long") }
+            guard fits() else { throw RekordboxError.unreadable(L("track too long")) }
         }
         let start = page * Self.pageSize, used = u16(start + 30), old = counts(page), place = Place(page: page, index: old.all)
         let data = make(old.all)
@@ -105,11 +105,11 @@ final class DeviceLibrary: KeyLibrary {
         touched[page, default: []].insert(place.index)
     }
 
-    /// Utilise la page réservée à la table, et en réserve une autre en fin de fichier.
+    /// Uses the page reserved for the table, and reserves another one at the end of the file.
     private func addPage(to table: Table) throws -> Int {
         let pointer = pointers[table.rawValue]!, page = u32(pointer + 4), last = u32(pointer + 12), next = u32(12)
         let start = page * Self.pageSize
-        // Une page réservée ne doit appartenir à aucune table.
+        // A reserved page must not belong to any table.
         let taken = try pointers.keys.flatMap { try pages($0) }
         guard page > 0, page < next, next < 1 << 20, !taken.contains(page) else { throw RekordboxError.damaged }
         if bytes.count < start + Self.pageSize { bytes += [UInt8](repeating: 0, count: start + Self.pageSize - bytes.count) }
@@ -119,7 +119,7 @@ final class DeviceLibrary: KeyLibrary {
         set32(start + 12, next)
         bytes[start + 27] = 0x24
         set32(last * Self.pageSize + 12, page)
-        // L'index d'une table vide ne désigne aucune page.
+        // The index of an empty table points to no page.
         if !isData(last), u32(last * Self.pageSize + 44) == Self.none { set32(last * Self.pageSize + 44, page) }
         set32(pointer + 4, next)
         set32(pointer + 12, page)
@@ -134,7 +134,7 @@ final class DeviceLibrary: KeyLibrary {
         touched[place.page, default: []].insert(place.index)
     }
 
-    /// Le fichier à écrire : les pages modifiées portent la trace de l'opération, comme celles de rekordbox.
+    /// The file to write: modified pages carry the trace of the operation, like those of rekordbox.
     func finished() -> [UInt8] {
         for (page, rows) in touched.sorted(by: { $0.key < $1.key }) {
             let start = page * Self.pageSize, sequence = u32(20)
@@ -150,7 +150,7 @@ final class DeviceLibrary: KeyLibrary {
         return bytes
     }
 
-    // MARK: - Textes
+    // MARK: - Texts
 
     private func text(_ i: Int) throws -> String {
         let limit = bytes.count
@@ -166,7 +166,7 @@ final class DeviceLibrary: KeyLibrary {
     }
 
     static func encode(_ text: String) -> [UInt8] {
-        // Une ligne doit tenir dans une page.
+        // A row must fit in a page.
         let text = String(text.prefix(255))
         if text.utf8.allSatisfy({ $0 < 128 }) {
             let characters = [UInt8](text.utf8)
@@ -177,7 +177,7 @@ final class DeviceLibrary: KeyLibrary {
         return [0x90] + [UInt8].le32(units.count + 4).prefix(2) + [0] + units
     }
 
-    /// Nom placé après `head`, dont le dernier octet indique la position : les textes longs commencent sur un multiple de 4.
+    /// Name placed after `head`, whose last byte gives the position: long texts start on a multiple of 4.
     private static func named(_ head: [UInt8], _ name: String) -> [UInt8] {
         let text = encode(name)
         var row = head + [0]
@@ -188,7 +188,7 @@ final class DeviceLibrary: KeyLibrary {
 
     private static func le16(_ value: Int) -> [UInt8] { Array([UInt8].le32(value).prefix(2)) }
 
-    // MARK: - Lecture
+    // MARK: - Reading
 
     func nodes() throws -> [KeyNode] {
         try places(.playlists).map(row).map { at in
@@ -196,7 +196,7 @@ final class DeviceLibrary: KeyLibrary {
         }.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    /// Place d'un texte d'un morceau. rekordbox note les positions sur un octet quand toute la ligne est courte.
+    /// Location of a text of a track. rekordbox notes positions on one byte when the whole row is short.
     private func string(_ index: Int, of at: Int) -> Int { at + (u16(at) & 4 == 0 ? Int(bytes[at + 93 + index]) : u16(at + 94 + 2 * index)) }
 
     func tracks() throws -> [KeyTrack] {
@@ -212,9 +212,9 @@ final class DeviceLibrary: KeyLibrary {
 
     func entries(of playlist: Int) throws -> [Int] { try entryPlaces(of: playlist).map { u32(row($0) + 4) } }
 
-    // MARK: - Écriture
+    // MARK: - Writing
 
-    /// Identifiant de la ligne qui porte ce nom, créée au besoin ; 0 sans nom.
+    /// Identifier of the row that carries this name, created if needed; 0 without a name.
     private func identifier(_ table: Table, _ name: String?, idAt: Int, matches: (Int) throws -> Bool, make: (Int, Int, String) -> [UInt8]) throws -> Int {
         guard let name, !name.isEmpty else { return 0 }
         let rows = try places(table).map(row)
@@ -224,7 +224,7 @@ final class DeviceLibrary: KeyLibrary {
         return id
     }
 
-    /// Nom d'un artiste ou d'un album ; `near` est la place de sa position, sur un octet ou deux selon la ligne.
+    /// Name of an artist or album; `near` is the location of its position, on one or two bytes depending on the row.
     private func name(_ at: Int, near: Int) throws -> String {
         try text(at + (u16(at) & 4 == 0 ? Int(bytes[at + near]) : u16(at + near + 1)))
     }
@@ -244,7 +244,7 @@ final class DeviceLibrary: KeyLibrary {
         let isrc: [UInt8] = track.isrc.count == 12 && track.isrc.utf8.count == 12 ? [0x90, 18, 0, 0, 3] + [UInt8](track.isrc.utf8) + [0] : Self.encode("")
         let texts = [isrc, Self.encode(""), Self.encode("1"), Self.encode("1"), Self.encode(""), Self.encode(""), Self.encode("ON"), Self.encode("ON"),
                      Self.encode(""), Self.encode(""), Self.encode(track.dateAdded), Self.encode(""), Self.encode(""), Self.encode(""),
-                     // Chemin et date de l'analyse : seul rekordbox peut la faire.
+                     // Path and date of the analysis: only rekordbox can do it.
                      Self.encode(""), Self.encode(""), Self.encode(""), Self.encode(track.title), Self.encode(""), Self.encode(track.fileName), Self.encode(track.path)]
         try append(to: .tracks) { index in
             let first: [[UInt8]] = [Self.le16(0x24), Self.le16(index * 0x20)]
@@ -255,7 +255,7 @@ final class DeviceLibrary: KeyLibrary {
         }
     }
 
-    /// Champs fixes, positions des textes, puis textes.
+    /// Fixed fields, positions of the texts, then texts.
     private static func trackRow(_ head: [UInt8], _ texts: [[UInt8]]) -> [UInt8] {
         let base = head.count + 2 * texts.count
         var offsets: [UInt8] = [], strings: [UInt8] = []
@@ -264,7 +264,7 @@ final class DeviceLibrary: KeyLibrary {
             offsets += le16(base + strings.count)
             strings += text
         }
-        // rekordbox laisse un peu de place pour modifier la ligne sans la déplacer.
+        // rekordbox leaves a little room to modify the row without moving it.
         return head + offsets + strings + [UInt8](repeating: 0, count: 44)
     }
 
@@ -280,7 +280,7 @@ final class DeviceLibrary: KeyLibrary {
         }
     }
 
-    /// Les textes changent de longueur : la ligne est réécrite en fin de table, comme le fait rekordbox.
+    /// The texts change length: the row is rewritten at the end of the table, as rekordbox does.
     func setAnalysis(_ analysis: KeyAnalysis, of track: Int) throws {
         guard let place = try places(.tracks).first(where: { u32(row($0) + 72) == track }) else { return }
         let key = try identifier(.keys, analysis.key, idAt: 0, matches: { try text($0 + 8) == analysis.key }) { _, id, name in
@@ -299,7 +299,7 @@ final class DeviceLibrary: KeyLibrary {
         texts[14] = Self.encode(analysis.path)
         texts[15] = Self.encode(analysis.date)
         var head = Array(bytes[at..<at + 92]) + Self.le16(3)
-        // La nouvelle ligne note toujours les positions sur deux octets.
+        // The new row always notes positions on two bytes.
         head.replaceSubrange(0..<2, with: Self.le16(0x24))
         try append(to: .tracks) { index in
             head.replaceSubrange(2..<4, with: Self.le16(index * 0x20))

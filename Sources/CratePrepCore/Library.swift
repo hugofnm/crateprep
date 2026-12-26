@@ -3,7 +3,7 @@ import AVFoundation
 public enum AudioScanner {
     private static let ignoredExtensions: Set<String> = ["app", "photoslibrary", "musiclibrary", "tvlibrary", "bundle"]
 
-    /// Fichiers audio d'un dossier, sous-dossiers compris. Les téléchargements en cours et les fichiers cachés sont ignorés.
+    /// Audio files of a folder, subfolders included. Downloads in progress and hidden files are ignored.
     public static func files(in folder: URL) -> [URL] {
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
         guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys,
@@ -23,8 +23,8 @@ public enum AudioScanner {
         return result
     }
 
-    /// Efface d'un dossier de l'app les fichiers que personne n'attend plus, puis les sous-dossiers vides.
-    /// Renvoie le nombre de fichiers effacés et la place libérée.
+    /// Deletes from an app folder the files nobody is waiting for any more, then the empty subfolders.
+    /// Returns the number of files deleted and the space freed.
     @discardableResult
     public static func sweep(_ folder: URL, olderThan age: TimeInterval, keeping kept: Set<String> = []) -> (count: Int, bytes: Int64) {
         let manager = FileManager.default, root = folder.resolvingSymlinksInPath()
@@ -40,7 +40,7 @@ public enum AudioScanner {
             count += 1
             bytes += Int64(values.fileSize ?? 0)
         }
-        // Les plus profonds d'abord ; `rmdir` refuse un dossier qui contient encore quelque chose.
+        // Deepest first; `rmdir` refuses a folder that still contains something.
         for url in folders.sorted(by: { $0.path.count > $1.path.count }) {
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             if age == 0 || -date.timeIntervalSinceNow >= 1 { rmdir(url.path) }
@@ -64,7 +64,7 @@ public enum AudioScanner {
         return candidate
     }
 
-    /// Parcourt les blocs d'en-tête sans charger le son.
+    /// Walks through the header blocks without loading the sound.
     private static func flacTags(_ url: URL) -> (String?, String?) {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return (nil, nil) }
         defer { try? handle.close() }
@@ -97,7 +97,7 @@ public enum AudioScanner {
         }
     }
 
-    /// Décode la fin du fichier : un téléchargement tronqué échoue ici.
+    /// Decodes the end of the file: a truncated download fails here.
     static func verifyPlayable(_ url: URL) throws {
         guard let file = try? AVAudioFile(forReading: url), file.length > 0 else { throw TagError.incomplete }
         let frames = AVAudioFrameCount(min(file.length, 8192))
@@ -108,14 +108,14 @@ public enum AudioScanner {
     }
 }
 
-/// Cache des lectures : seuls les fichiers nouveaux ou modifiés sont relus.
+/// Cache of readings: only new or modified files are read again.
 public actor AudioIndex {
     private struct Stamp: Equatable { var size: Int; var modified: Date }
     private var cache: [String: (stamp: Stamp, candidate: AudioCandidate)] = [:]
 
     public init() {}
 
-    /// `settled` ne retient que les fichiers inchangés depuis quelques secondes ; le second résultat dit s'il en reste à attendre.
+    /// `settled` keeps only files unchanged for a few seconds; the second result tells whether some are still settling.
     public func candidates(in folders: [URL], origin: FileOrigin, excluding: [String] = [],
                            settled: TimeInterval = 0) async -> (ready: [AudioCandidate], pending: Bool) {
         var stamped: [(URL, Stamp)] = []

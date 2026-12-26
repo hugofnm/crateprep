@@ -1,22 +1,22 @@
 import Foundation
 
-/// Pourquoi un morceau n'est ni cherché, ni téléchargé, ni rangé.
+/// Why a track is neither searched for, downloaded nor filed.
 public enum Exclusion: Codable, Hashable, Sendable {
-    /// Refusé dans toutes les playlists.
+    /// Rejected in every playlist.
     case blacklisted
-    /// Refusé dans cette playlist seulement : une autre peut le prendre.
+    /// Rejected in this playlist only: another one can take it.
     case blacklistedHere
-    /// Déjà prévu ou rangé dans une autre playlist.
+    /// Already planned or filed in another playlist.
     case elsewhere(playlist: String)
 }
 
-/// Repère les morceaux de la liste noire et ceux communs à plusieurs playlists.
+/// Finds blacklisted tracks and those shared by several playlists.
 public struct ExclusionFinder {
-    /// Morceaux déjà vus : chacun n'est comparé aux autres qu'une fois.
+    /// Tracks already seen: each one is compared with the others only once.
     private var ids: [Track: Int] = [:]
     private var known: [ComparableTrack] = []
     private var index: [String: [Int]] = [:]
-    /// Pour chaque morceau, ceux qui sont le même. Seules les ressemblances sûres comptent : un remix reste un autre morceau.
+    /// For each track, the ones that are the same. Only sure matches count: a remix remains another track.
     private var twins: [Set<Int>] = []
 
     public init() {}
@@ -33,7 +33,7 @@ public struct ExclusionFinder {
         return id
     }
 
-    /// Le résultat suit l'ordre des playlists et de leurs morceaux.
+    /// The result follows the order of the playlists and their tracks.
     public mutating func exclusions(in playlists: [Playlist], blacklist: [Track], avoidsCopies: Bool) -> [[Exclusion?]] {
         var result = playlists.map { Array(repeating: Exclusion?.none, count: $0.entries.count) }
         let refused = Set(blacklist.map { id(of: $0) }), refusedIDs = Set(blacklist.map(\.songID))
@@ -53,7 +53,7 @@ public struct ExclusionFinder {
         }
         guard avoidsCopies, playlists.count > 1 else { return result }
 
-        // Le morceau revient à la playlist la plus avancée, puis à la première qui a un dossier.
+        // The track goes to the most advanced playlist, then to the first one that has a folder.
         let order = playlists.indices.flatMap { p in playlists[p].entries.indices.map { (p, $0) } }
             .filter { result[$0.0][$0.1] == nil }
             .map { p, e in (rank: playlists[p].entries[e].state.progress >= 3 || playlists[p].entries[e].replaces != nil ? 0 : playlists[p].destination != nil ? 1 : 2, p: p, e: e) }
@@ -63,7 +63,7 @@ public struct ExclusionFinder {
             let entry = playlists[p].entries[e]
             func isRival(_ other: Int) -> Bool {
                 guard other != p else { return false }
-                // Deux playlists qui partagent un dossier partagent aussi le fichier.
+                // Two playlists that share a folder also share the file.
                 if let a = playlists[p].destination, let b = playlists[other].destination, a.isSamePlace(as: b) { return false }
                 return true
             }

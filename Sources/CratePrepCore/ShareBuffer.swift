@@ -1,9 +1,9 @@
 import Foundation
 
-/// Dossier public sur Soulseek, complété par des clics de métronome générés sur place.
-/// Beaucoup d'utilisateurs n'envoient rien à qui partage trop peu de fichiers.
+/// Public folder on Soulseek, topped up with metronome clicks generated locally.
+/// Many users send nothing to people who share too few files.
 public enum ShareBuffer {
-    /// Ajoute des clics jusqu'à atteindre `minimum` fichiers. Ne modifie et n'efface jamais un fichier présent.
+    /// Adds clicks until there are `minimum` files. Never modifies or deletes an existing file.
     @discardableResult
     public static func fill(_ folder: URL, minimum: Int) throws -> Int {
         let fm = FileManager.default
@@ -26,7 +26,7 @@ public enum ShareBuffer {
         return added
     }
 
-    /// WAV mono 16 bits d'environ 10 secondes, en mesures de quatre temps entières pour tourner en boucle.
+    /// Mono 16-bit WAV of about 10 seconds, in whole four-beat bars so that it loops.
     static func click(bpm: Int, rate: Int = 22_050) -> Data {
         let beat = 60 / Double(bpm)
         let bars = max(1, (10 / (beat * 4)).rounded())

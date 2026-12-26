@@ -28,7 +28,7 @@ struct ExclusionTests {
         var a = playlist("A", [track("1", "Hung Up", "Madonna")]), b = playlist("B", [track("deezer:9", "Hung up", "Madonna", 202)])
         a.blacklist = [track("1", "Hung Up", "Madonna")]
         var finder = ExclusionFinder()
-        // Refusé dans A, il revient à B au lieu d'être « déjà dans A ».
+        // Rejected in A, it goes back to B instead of being "already in A".
         #expect(finder.exclusions(in: [a, b], blacklist: [], avoidsCopies: true) == [[.blacklistedHere], [nil]])
         #expect(finder.exclusions(in: [a, b], blacklist: b.entries.map(\.track), avoidsCopies: true) == [[.blacklisted], [.blacklisted]])
         b.inheritProgress(from: a)
@@ -42,16 +42,16 @@ struct ExclusionTests {
         #expect(finder.exclusions(in: [a, b], blacklist: [], avoidsCopies: true) == [[nil], [.elsewhere(playlist: "A"), nil]])
         #expect(finder.exclusions(in: [a, b], blacklist: [], avoidsCopies: false) == [[nil], [nil, nil]])
 
-        // Le dossier choisi, puis le fichier déjà rangé, l'emportent sur l'ordre.
+        // The chosen folder, then the file already filed, prevail over the order.
         b.destination = try destination("b")
         #expect(finder.exclusions(in: [a, b], blacklist: [], avoidsCopies: true) == [[.elsewhere(playlist: "B")], [nil, nil]])
         a.destination = try destination("a")
         b.entries[0].state = .done(fileName: "x.mp3")
         #expect(finder.exclusions(in: [a, b], blacklist: [], avoidsCopies: true) == [[.elsewhere(playlist: "B")], [nil, nil]])
-        // Déjà rangé des deux côtés : on ne touche à rien.
+        // Already filed on both sides: nothing is touched.
         a.entries[0].state = .done(fileName: "x.mp3")
         #expect(finder.exclusions(in: [a, b], blacklist: [], avoidsCopies: true) == [[nil], [nil, nil]])
-        // Voulu exprès, ou même dossier.
+        // Wanted on purpose, or same folder.
         a.entries[0].state = .missing
         a.entries[0].allowsCopy = true
         #expect(finder.exclusions(in: [a, b], blacklist: [], avoidsCopies: true) == [[nil], [nil, nil]])
@@ -62,7 +62,7 @@ struct ExclusionTests {
 
     @Test func excludedTrackSettlesItsDoubtAndSurvivesSync() {
         var list = playlist("A", [track("1", "Hello", "Martin Solveig"), track("2", "Hello", "Martin Solveig", 300)])
-        list.doubts = [DuplicateDoubt(first: "1", second: "2", reason: "Durée différente")]
+        list.doubts = [DuplicateDoubt(first: "1", second: "2", reason: "Different duration")]
         #expect(list.heldIDs == ["1", "2"])
         list.entries[0].exclusion = .blacklisted
         list.entries[1].allowsCopy = true
@@ -103,7 +103,7 @@ struct ManualSearchTests {
             peer("bon", [("music\\DJ Snake\\DJ Snake feat. Justin Bieber - Let Me Love You.flac", nil, 206), ("music\\cover.jpg", nil, nil)]),
             peer("file", [("music\\DJ Snake - Let Me Love You (feat. Justin Bieber).aiff", nil, 206)], free: false),
             peer("mp3", [("a\\DJ Snake - Let Me Love You (feat. Justin Bieber).mp3", 128, 206)]),
-            peer("autre", [("a\\Madonna - Hung Up.aiff", nil, 206)]),
+            peer("other", [("a\\Madonna - Hung Up.aiff", nil, 206)]),
         ], track: track, preferences: settings)
         #expect(hits.count == 5)
         #expect(hits.prefix(2).map(\.source.username) == ["file", "bon"])
@@ -112,14 +112,14 @@ struct ManualSearchTests {
         #expect(byUser["bon"]?.source.conversion == .aiff)
         #expect(byUser["bon"]?.folder == "DJ Snake")
         #expect(byUser["remix"]?.warnings.isEmpty == false)
-        #expect(byUser["mp3"]?.warnings == ["Format non voulu", "Débit trop bas"])
-        #expect(byUser["autre"]?.warnings == ["Titre ou artiste différent"])
+        #expect(byUser["mp3"]?.warnings == ["Unwanted format", "Bitrate too low"])
+        #expect(byUser["other"]?.warnings == ["Different title or artist"])
     }
 
     @Test func sweepKeepsWhatIsAwaited() throws {
         let manager = FileManager.default, root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         defer { try? manager.removeItem(at: root) }
-        let kept = root.appendingPathComponent("été/garde.flac"), old = root.appendingPathComponent("a/b/reste.flac")
+        let kept = root.appendingPathComponent("été/keep.flac"), old = root.appendingPathComponent("a/b/leftover.flac")
         for url in [kept, old] {
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(count: 100).write(to: url)

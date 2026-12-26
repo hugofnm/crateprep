@@ -1,7 +1,7 @@
 import CratePrepCore
 import SwiftUI
 
-/// Recherche Soulseek où l'utilisateur choisit lui-même le fichier.
+/// Soulseek search where the user picks the file.
 struct SearchSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -10,7 +10,7 @@ struct SearchSheet: View {
     private enum Phase: Equatable { case idle, searching(Int), done, failed(String) }
 
     @State private var query: String
-    /// Change à chaque recherche lancée : la précédente s'arrête.
+    /// Changes with each search started: the previous one stops.
     @State private var run = 0
     @State private var phase = Phase.idle
     @State private var hits: [SoulseekHit] = []
@@ -36,20 +36,20 @@ struct SearchSheet: View {
                 }
                 if search.entry.state.isFiled {
                     Spacer()
-                    Label("Le fichier choisi remplacera celui de la clé", systemImage: "arrow.triangle.2.circlepath").font(.callout).foregroundStyle(.secondary)
+                    Label("The chosen file will replace the one on the drive", systemImage: "arrow.triangle.2.circlepath").font(.callout).foregroundStyle(.secondary)
                 }
             }
             HStack {
-                TextField("Recherche", text: $query, prompt: Text("Artiste et titre"))
+                TextField("Search", text: $query, prompt: Text("Artist and title"))
                     .textFieldStyle(.roundedBorder).controlSize(.large).onSubmit(start)
-                Button("Chercher", action: start).controlSize(.large).disabled(query.trimmingCharacters(in: .whitespaces).isEmpty || !isConnected)
+                Button("Find", action: start).controlSize(.large).disabled(query.trimmingCharacters(in: .whitespaces).isEmpty || !isConnected)
             }
             table(rows)
             HStack {
                 Text(status(rows.count)).font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                Toggle("Correspondances sûres seulement", isOn: $sureOnly).toggleStyle(.checkbox)
-                Button("Fermer") { dismiss() }.keyboardShortcut(.cancelAction)
+                Toggle("Sure matches only", isOn: $sureOnly).toggleStyle(.checkbox)
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
         .padding(20)
@@ -60,15 +60,15 @@ struct SearchSheet: View {
     private func table(_ rows: [SoulseekHit]) -> some View {
         Table(rows, sortOrder: $order) {
             TableColumn("") { hit in
-                Button("Télécharger", systemImage: "arrow.down.circle") {
+                Button("Download", systemImage: "arrow.down.circle") {
                     model.download(hit, for: search)
                     dismiss()
                 }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!isConnected).help("Télécharger ce fichier")
+                .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!isConnected).help("Download this file")
                 .contextMenu { blockButton(hit) }
             }
             .width(24)
-            TableColumn("Fichier", value: \.name) { hit in
+            TableColumn("File", value: \.name) { hit in
                 VStack(alignment: .leading, spacing: 1) {
                     Text(hit.name).lineLimit(1).truncationMode(.middle)
                     Text(hit.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -76,9 +76,9 @@ struct SearchSheet: View {
                 .help(hit.source.file.filename)
             }
             .width(min: 200, ideal: 250)
-            TableColumn("Remarques") { hit in
+            TableColumn("Remarks") { hit in
                 if hit.warnings.isEmpty {
-                    Label("Correspond", systemImage: "checkmark.circle").foregroundStyle(.green)
+                    Label("Matches", systemImage: "checkmark.circle").foregroundStyle(.green)
                 } else {
                     let text = hit.warnings.joined(separator: ", ")
                     Label(text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).lineLimit(2).help(text)
@@ -92,13 +92,13 @@ struct SearchSheet: View {
                 }
             }
             .width(56)
-            TableColumn("Débit", value: \.bitrate) { Text($0.bitrate > 0 ? "\($0.bitrate) kbps" : "–").monospacedDigit() }.width(74)
-            TableColumn("Durée", value: \.length) { Text($0.length > 0 ? Self.time(Double($0.length)) : "–").monospacedDigit() }.width(48)
-            TableColumn("Taille", value: \.size) { Text($0.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(66)
-            TableColumn("Chez", value: \.wait) { hit in
+            TableColumn("Bitrate", value: \.bitrate) { Text($0.bitrate > 0 ? "\($0.bitrate) kbps" : "–").monospacedDigit() }.width(74)
+            TableColumn("Duration", value: \.length) { Text($0.length > 0 ? Self.time(Double($0.length)) : "–").monospacedDigit() }.width(48)
+            TableColumn("Size", value: \.size) { Text($0.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(66)
+            TableColumn("From", value: \.wait) { hit in
                 VStack(alignment: .leading, spacing: 1) {
                     Text(hit.source.username).lineLimit(1)
-                    Text(hit.source.freeSlots ? "Disponible · \(DownloadsView.speed(Double(hit.speed)))" : "\(hit.queue) en attente")
+                    Text(hit.source.freeSlots ? "Available · \(DownloadsView.speed(Double(hit.speed)))" : "\(hit.queue) waiting")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .contextMenu { blockButton(hit) }
@@ -111,13 +111,13 @@ struct SearchSheet: View {
             case .searching(let count):
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text(count > 0 ? "\(count) fichiers trouvés…" : "Recherche…").foregroundStyle(.secondary)
+                    Text(count > 0 ? "\(count) files found…" : "Searching…").foregroundStyle(.secondary)
                 }
             case .failed(let message):
-                ContentUnavailableView("Recherche impossible", systemImage: "exclamationmark.triangle", description: Text(message))
+                ContentUnavailableView("Search failed", systemImage: "exclamationmark.triangle", description: Text(message))
             case .done where rows.isEmpty:
-                ContentUnavailableView("Aucun fichier", systemImage: "magnifyingglass",
-                                       description: Text(hits.isEmpty ? "Essaie avec moins de mots." : "Décoche « Correspondances sûres seulement » pour voir les autres."))
+                ContentUnavailableView("No files", systemImage: "magnifyingglass",
+                                       description: Text(hits.isEmpty ? "Try with fewer words." : "Untick “Sure matches only” to see the others."))
             case .idle, .done: EmptyView()
             }
         }
@@ -126,7 +126,7 @@ struct SearchSheet: View {
     private var isConnected: Bool { model.slskdStatus == .running }
 
     private func blockButton(_ hit: SoulseekHit) -> some View {
-        Button("Bloquer \(hit.source.username)") {
+        Button("Block \(hit.source.username)") {
             model.block(hit.source.username)
             hits.removeAll { $0.source.username == hit.source.username }
         }
@@ -137,7 +137,7 @@ struct SearchSheet: View {
     private func launch() async {
         let text = query.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return }
-        guard isConnected else { return phase = .failed("Soulseek n'est pas connecté : vérifie les réglages.") }
+        guard isConnected else { return phase = .failed(L("Soulseek is not connected: check the settings.")) }
         hits = []
         order = []
         phase = .searching(0)
@@ -156,7 +156,7 @@ struct SearchSheet: View {
     private func status(_ shown: Int) -> String {
         guard phase == .done, !hits.isEmpty else { return "" }
         let sure = hits.filter(\.warnings.isEmpty).count
-        return "\(shown) fichiers · \(sure) sans réserve"
+        return L("\(shown) files · \(sure) without reservations")
     }
 
     private static func time(_ seconds: Double) -> String { Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)) }

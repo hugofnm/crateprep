@@ -1,17 +1,17 @@
 import Foundation
 
-/// Ce qu'on ajoute à un morceau de la clé une fois qu'il est dans la playlist.
+/// What is added to a track of the drive once it is in the playlist.
 public struct KeyDetails: Sendable {
     struct Cover: Sendable {
         var small: [UInt8]
         var medium: [UInt8]
 
-        /// L'image contenue dans le fichier, aux deux tailles que lisent les platines.
+        /// The image contained in the file, in the two sizes that players read.
         init?(of url: URL) async {
             guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? handle.close() }
             guard let block = await FileInspector.picture(url, handle) else { return nil }
-            // Quelques champs précèdent l'image.
+            // A few fields precede the image.
             let signatures: [[UInt8]] = [[0xFF, 0xD8, 0xFF], [0x89, 0x50, 0x4E, 0x47]]
             let starts = signatures.compactMap { block.range(of: Data($0))?.lowerBound }
             guard let start = starts.min(), let small = CoverImage.normalized(block[start...], side: 80), let medium = CoverImage.normalized(block[start...], side: 240) else { return nil }
@@ -24,14 +24,14 @@ public struct KeyDetails: Sendable {
     var analysis: MacAnalysis?
 }
 
-/// L'analyse d'un morceau par rekordbox sur le Mac : BPM, tonalité, grille et formes d'onde.
+/// The analysis of a track by rekordbox on the Mac: BPM, key, beat grid and waveforms.
 struct MacAnalysis: Sendable {
     var files: [URL]
     var tempo: Int
     var key: String?
     var date: String
 
-    /// Le fichier d'analyse rappelle le chemin du morceau : il doit devenir celui de la clé.
+    /// The analysis file repeats the path of the track: it must become that of the drive.
     static func relocated(_ bytes: [UInt8], to path: String) -> [UInt8]? {
         guard bytes.code(0) == "PMAI", bytes.count >= 28, bytes.be32(8) == bytes.count, case let head = bytes.be32(4), head >= 28, head + 16 <= bytes.count,
               bytes.code(head) == "PPTH", case let end = head + bytes.be32(head + 8), end > head, end <= bytes.count else { return nil }
@@ -43,17 +43,17 @@ struct MacAnalysis: Sendable {
     }
 }
 
-/// Les analyses de la collection, à retrouver pour un fichier de la clé.
+/// The analyses of the collection, to be matched with a file on the drive.
 struct MacAnalyses: Sendable {
     fileprivate var byIdentity: [String: MacAnalysis] = [:]
-    /// Selon l'emplacement, avec la date de l'analyse.
+    /// By location, with the date of the analysis.
     fileprivate var byPath: [String: (analysis: MacAnalysis, date: Date)] = [:]
-    /// Tous les fichiers de la collection, analysés ou non.
+    /// Every file of the collection, analysed or not.
     fileprivate var paths: Set<String> = []
 
     fileprivate static func normalized(_ path: String) -> String { path.precomposedStringWithCanonicalMapping.lowercased() }
 
-    /// rekordbox garde la taille du jour de l'import : un fichier remplacé puis réanalysé se reconnaît à une analyse plus récente que lui.
+    /// rekordbox keeps the size from the day of the import: a file replaced then reanalysed is recognized by an analysis more recent than itself.
     subscript(file: RekordboxFile) -> MacAnalysis? {
         if let found = byIdentity[MacCollection.identity(file.url.lastPathComponent, file.size)] { return found }
         guard let found = byPath[Self.normalized(file.url.path)], found.date > file.modified else { return nil }
@@ -63,21 +63,21 @@ struct MacAnalyses: Sendable {
     func contains(_ file: RekordboxFile) -> Bool { paths.contains(Self.normalized(file.url.path)) }
 }
 
-/// Fichiers sans analyse valable.
+/// Files without a valid analysis.
 public struct AnalysisNeeds: Sendable, Equatable {
-    /// À importer dans rekordbox, qui les analyse alors tout seul.
+    /// To import into rekordbox, which then analyses them by itself.
     public var new: Set<String> = []
-    /// Déjà dans la collection, mais jamais analysés ou remplacés depuis : rekordbox ne les reprend pas à l'import.
+    /// Already in the collection, but never analysed or replaced since: rekordbox does not pick them up again on import.
     public var known: Set<String> = []
     public var all: Set<String> { new.union(known) }
 }
 
-/// La collection rekordbox du Mac, lue sur une copie : l'original n'est jamais ouvert.
+/// The rekordbox collection of the Mac, read from a copy: the original is never opened.
 public enum MacCollection {
-    /// La même clé de chiffrement pour toutes les installations de rekordbox 6 et 7.
+    /// The same encryption key for every installation of rekordbox 6 and 7.
     static let key = "402fd482c38817c35ffa8ffb8c7d93143b749e7d315df7a81732a1ff43608497"
 
-    /// rekordbox permet de déplacer sa base. `CRATEPREP_REKORDBOX` en désigne une autre, pour les essais.
+    /// rekordbox lets its database be moved. `CRATEPREP_REKORDBOX` points to another one, for testing.
     public static var defaultURL: URL? {
         if let path = ProcessInfo.processInfo.environment["CRATEPREP_REKORDBOX"] { return URL(fileURLWithPath: path) }
         let options = URL.applicationSupportDirectory.appendingPathComponent("Pioneer/rekordboxAgent/storage/options.json")
@@ -94,7 +94,7 @@ public enum MacCollection {
         return [url.path, url.path + "-wal"].map { try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date }
     }
 
-    /// Même nom et même taille : c'est le même fichier, où qu'il ait été importé.
+    /// Same name and same size: it is the same file, wherever it was imported from.
     static func identity(_ name: String, _ size: Int) -> String { "\(size) \(name.precomposedStringWithCanonicalMapping.lowercased())" }
 
     static func analyses(in url: URL) throws -> MacAnalyses {
@@ -117,7 +117,7 @@ public enum MacCollection {
         for row in rows {
             guard let path = row["FolderPath"], let size = row["FileSize"].flatMap({ Int($0) }), let tempo = row["BPM"].flatMap({ Int($0) }), let analysis = row["AnalysisDataPath"] else { continue }
             let main = share.appendingPathComponent(analysis)
-            // Les platines lisent le premier ; les deux autres portent les formes d'onde en couleur.
+            // Players read the first one; the other two hold the colour waveforms.
             let files = ["DAT", "EXT", "2EX"].map { main.deletingPathExtension().appendingPathExtension($0) }.filter { manager.fileExists(atPath: $0.path) }
             guard files.first?.pathExtension == "DAT" else { continue }
             let date = (try? manager.attributesOfItem(atPath: main.path)[.modificationDate] as? Date) ?? Date()

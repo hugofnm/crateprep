@@ -1,7 +1,7 @@
 import AVFoundation
 
 extension AudioPreference {
-    /// Formats à prendre à défaut de celui-ci, puis à convertir. Jamais d'un format avec perte vers un format sans perte.
+    /// Formats to take failing this one, then to convert. Never from a lossy format to a lossless one.
     public var substitutes: [AudioPreference] {
         switch self {
         case .aiff: [.flac, .wav]
@@ -33,11 +33,11 @@ extension AudioPreference {
     }
 }
 
-/// Qualité maximale des fichiers sans perte. Un fichier déjà en dessous n'est jamais gonflé.
+/// Maximum quality of lossless files. A file already below it is never inflated.
 public enum LosslessQuality: String, Codable, CaseIterable, Sendable, Identifiable {
-    /// 16 bits, 44,1 ou 48 kHz : lu par toutes les platines.
+    /// 16-bit, 44.1 or 48 kHz: read by every player.
     case compatible
-    /// 24 bits, 44,1 ou 48 kHz.
+    /// 24-bit, 44.1 or 48 kHz.
     case high
     case original
 
@@ -45,7 +45,7 @@ public enum LosslessQuality: String, Codable, CaseIterable, Sendable, Identifiab
 
     var maxBits: Int { self == .compatible ? 16 : self == .high ? 24 : .max }
 
-    /// Reste dans la famille d'origine (88,2 → 44,1 et 96 → 48) : le son en souffre moins.
+    /// Stays in the original family (88.2 → 44.1 and 96 → 48): the sound suffers less.
     func rate(for rate: Double) -> Double {
         guard self != .original, rate > 48_000 else { return rate }
         return rate.truncatingRemainder(dividingBy: 44_100) == 0 ? 44_100 : 48_000
@@ -53,10 +53,10 @@ public enum LosslessQuality: String, Codable, CaseIterable, Sendable, Identifiab
 }
 
 public struct ConversionRules: Sendable {
-    /// Formats voulus ; un fichier d'un format équivalent est converti. Vide, le format est gardé.
+    /// Wanted formats; a file in an equivalent format is converted. If empty, the format is kept.
     public var formats: [AudioPreference]
     public var lossless: LosslessQuality
-    /// Débit des MP3 et AAC créés, en kbps.
+    /// Bitrate of the MP3 and AAC files created, in kbps.
     public var bitrate: Int
 
     public init(formats: [AudioPreference] = [], lossless: LosslessQuality = .original, bitrate: Int = 320) {
@@ -67,15 +67,15 @@ public struct ConversionRules: Sendable {
 }
 
 public enum AudioConverter {
-    /// macOS ne sait pas créer de MP3 : il faut `lame` ou `ffmpeg`, installés par exemple avec Homebrew.
+    /// macOS cannot create MP3 files: this requires `lame` or `ffmpeg`, installed for example with Homebrew.
     public static let mp3Encoder: URL? = ["lame", "ffmpeg"].flatMap { tool in
         ["/opt/homebrew/bin", "/usr/local/bin"].map { URL(fileURLWithPath: "\($0)/\(tool)") }
     }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
 
     private static let afconvert = URL(fileURLWithPath: "/usr/bin/afconvert")
 
-    /// Format vers lequel convertir, ou `nil` s'il faut garder le fichier tel quel.
-    /// - `isALAC` : un M4A sans perte, à ne jamais réduire en MP3.
+    /// Format to convert to, or `nil` if the file must be kept as is.
+    /// - `isALAC`: a lossless M4A, never to be reduced to MP3.
     static func target(for format: AudioFormat, isALAC: Bool = false, preferences: [AudioPreference]) -> AudioFormat? {
         let current = AudioPreference(format)
         guard !preferences.contains(current) else { return nil }
@@ -84,11 +84,11 @@ public enum AudioConverter {
     }
 
     static func isALAC(_ source: URL) throws -> Bool {
-        // Pas de `streamDescription` ici : son pointeur ne survit pas au fichier, libéré aussitôt.
+        // No `streamDescription` here: its pointer does not outlive the file, which is released right away.
         try AVAudioFile(forReading: source).fileFormat.settings[AVFormatIDKey] as? UInt32 == kAudioFormatAppleLossless
     }
 
-    /// Un fichier sans perte plus lourd que la qualité choisie.
+    /// A lossless file heavier than the chosen quality.
     static func exceeds(_ source: URL, _ quality: LosslessQuality) throws -> Bool {
         guard quality != .original else { return false }
         let input = try AVAudioFile(forReading: source)
@@ -98,7 +98,7 @@ public enum AudioConverter {
         return bits(input) > quality.maxBits || quality.rate(for: rate) != rate
     }
 
-    /// 16, ou 24 pour tout ce qui dépasse.
+    /// 16, or 24 for anything above.
     private static func bits(_ file: AVAudioFile) -> Int {
         let stream = file.fileFormat.streamDescription.pointee
         return switch stream.mFormatID {
@@ -108,7 +108,7 @@ public enum AudioConverter {
         }
     }
 
-    /// Crée un fichier temporaire, à effacer par l'appelant.
+    /// Creates a temporary file, to be deleted by the caller.
     static func convert(_ source: URL, to format: AudioFormat, rules: ConversionRules = ConversionRules()) throws -> URL {
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(format.fileExtension)")
         do {
@@ -117,7 +117,7 @@ public enum AudioConverter {
             case .flac:
                 let pcm = try convert(source, to: .aiff, rules: rules)
                 defer { try? FileManager.default.removeItem(at: pcm) }
-                // La profondeur est explicite : AVAudioFile écrit toujours en 24 bits.
+                // The depth is explicit: AVAudioFile always writes 24-bit.
                 let flag = try bits(AVAudioFile(forReading: pcm)) == 16 ? 1 : 3
                 try run(afconvert, ["-f", "flac", "-d", "flac/\(flag)", pcm.path, output.path])
             case .m4a:
@@ -129,7 +129,7 @@ public enum AudioConverter {
                 defer { try? FileManager.default.removeItem(at: wav) }
                 try encodeMP3(wav, to: output, bitrate: rules.bitrate)
             }
-            // Une conversion interrompue donnerait un morceau plus court.
+            // An interrupted conversion would give a shorter track.
             let before = try duration(source), after = try duration(output)
             guard abs(before - after) < 0.5 else { throw FilingError.conversionFailed }
             return output
@@ -144,7 +144,7 @@ public enum AudioConverter {
         return Double(file.length) / file.fileFormat.sampleRate
     }
 
-    /// AVAudioFile écrirait de l'AIFC, que des platines refusent : `afconvert` crée du vrai AIFF.
+    /// AVAudioFile would write AIFC, which some players refuse: `afconvert` creates real AIFF.
     private static func writePCM(_ source: URL, to output: URL, _ format: AudioFormat, _ quality: LosslessQuality) throws {
         let input = try AVAudioFile(forReading: source)
         let rate = input.fileFormat.sampleRate, wantedRate = quality.rate(for: rate)
@@ -154,7 +154,7 @@ public enum AudioConverter {
             type += "@\(Int(wantedRate))"
             options += ["--src-quality", "127", "--src-complexity", "bats"]
         }
-        // Un léger bruit remplace la distorsion due à la réduction à 16 bits.
+        // A slight noise replaces the distortion caused by reducing to 16-bit.
         if wantedDepth < depth || (wantedRate != rate && wantedDepth == 16) { options += ["--dither", "1"] }
         try run(afconvert, ["-f", format == .aiff ? "AIFF" : "WAVE", "-d", type] + options + [source.path, output.path])
     }
@@ -162,7 +162,7 @@ public enum AudioConverter {
     private static func encode(_ source: URL, to output: URL, _ settings: [String: Any]) throws {
         let input = try AVAudioFile(forReading: source)
         let base: [String: Any] = [AVSampleRateKey: input.fileFormat.sampleRate, AVNumberOfChannelsKey: input.fileFormat.channelCount]
-        // Les données ne sont complètes qu'à la fermeture du fichier, à la sortie de cette fonction.
+        // The data is only complete once the file is closed, when leaving this function.
         let file = try AVAudioFile(forWriting: output, settings: base.merging(settings) { $1 })
         guard let buffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 65_536) else { throw FilingError.conversionFailed }
         while input.framePosition < input.length {

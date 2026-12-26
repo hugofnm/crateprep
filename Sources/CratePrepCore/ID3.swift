@@ -1,6 +1,6 @@
 import Foundation
 
-/// Valeurs écrites dans un fichier. Les champs vides laissent intact ce qui s'y trouve déjà.
+/// Values written to a file. Empty fields leave what is already there untouched.
 public struct TagValues: Sendable {
     public var title: String
     public var artist: String
@@ -46,7 +46,7 @@ enum ID3 {
         return 10 + b.syncsafe(6) + (b[3] == 4 && b[5] & 0x10 != 0 ? 10 : 0)
     }
 
-    /// Reprend les cadres existants (BPM, tonalité, points de repère…) et remplace ceux que l'app gère.
+    /// Keeps the existing frames (BPM, key, cue points…) and replaces those the app manages.
     static func rebuild(existing: [UInt8], values: TagValues, padding: Int, newVersion: Int = 3) -> [UInt8] {
         let version = parse(existing).isEmpty ? newVersion : existing[3] == 4 ? 4 : 3
         var frames = parse(existing)
@@ -82,7 +82,7 @@ enum ID3 {
         return .code("ID3") + [UInt8(version), 0, 0] + .syncsafe(body.count) + body
     }
 
-    /// Lit les cadres ID3v2.3 et v2.4. Une v2.2, obsolète, est abandonnée et remplacée.
+    /// Reads ID3v2.3 and v2.4 frames. An obsolete v2.2 is dropped and replaced.
     static func parse(_ b: [UInt8]) -> [Frame] {
         guard b.count >= 10, b.code(0, 3) == "ID3", b[3] == 3 || b[3] == 4 else { return [] }
         let version = b[3]
@@ -96,12 +96,12 @@ enum ID3 {
             guard isFrameID(id) else { break }
             var size = version == 4 ? data.syncsafe(i + 4) : data.be32(i + 4)
             if version == 4 {
-                // D'anciens iTunes écrivaient des tailles ordinaires en v2.4 : on garde la lecture qui tombe sur un cadre.
+                // Old versions of iTunes wrote ordinary sizes in v2.4: keep the reading that lands on a frame.
                 let plain = data.be32(i + 4)
                 if plain != size, !startsFrame(data, i + 10 + size), startsFrame(data, i + 10 + plain) { size = plain }
             }
             guard size >= 0, i + 10 + size <= data.count else { break }
-            // Vieux iTunes : identifiant v2.2 complété par un blanc, invalide ici. On le saute, sans perdre la suite.
+            // Old iTunes: v2.2 identifier padded with a space, invalid here. Skip it without losing the rest.
             if size > 0, id.last != " ", id.last != "\0" {
                 frames.append(Frame(id: id, flags: Array(data[i + 8..<i + 10]), body: Array(data[i + 10..<i + 10 + size])))
             }

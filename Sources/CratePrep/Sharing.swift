@@ -1,9 +1,9 @@
 import CratePrepCore
 import Foundation
 
-/// Dossiers partagés sur Soulseek. slskd relit sa configuration sans redémarrer : les téléchargements continuent.
+/// Folders shared on Soulseek. slskd reads its configuration again without restarting: downloads continue.
 extension AppModel {
-    /// Dossiers des playlists rangées sur une clé branchée. Une playlist à la racine est ignorée : toute la clé deviendrait publique.
+    /// Folders of the playlists filed on a drive that is plugged in. A playlist at the root is ignored: the whole drive would become public.
     var sharedPlaylists: [(playlist: Playlist, folder: URL)] {
         guard settings.soulseek.sharesPlaylists else { return [] }
         return playlists.compactMap { playlist in
@@ -30,7 +30,7 @@ extension AppModel {
         sharesAreStale = false
     }
 
-    /// Met les partages à jour si leur liste a changé, ou si des morceaux ont été rangés depuis.
+    /// Updates the shares if their list has changed, or if tracks have been filed since.
     func refreshShares() {
         guard slskdStatus == .running, sharesAreStale || foldersToShare() != writtenShares else { return }
         let previous = shareTask
@@ -40,7 +40,7 @@ extension AppModel {
         }
     }
 
-    /// Attend une accalmie : inutile de relire toute la clé après chaque morceau.
+    /// Waits for a lull: no need to read the whole drive again after every track.
     func scheduleShareRefresh() {
         staleSharesTask?.cancel()
         guard sharesAreStale else { return refreshShares() }
@@ -58,11 +58,11 @@ extension AppModel {
             if changed { try writeSlskdConfig() }
             sharesAreStale = false
             try await shareClient.rescanShares(afterChange: changed, connection: slskdConnection)
-            if changed { log.info("Partages Soulseek : \(writtenShares.isEmpty ? "aucun dossier" : writtenShares.map(\.alias).joined(separator: ", "))") }
-        } catch { log.error("Partages Soulseek non mis à jour. \(error.localizedDescription)") }
+            if changed { log.info(L("Soulseek shares: \(writtenShares.isEmpty ? L("no folder") : writtenShares.map(\.alias).joined(separator: ", "))")) }
+        } catch { log.error(L("Soulseek shares not updated. \(error.localizedDescription)")) }
     }
 
-    /// Un envoi en cours garde un fichier ouvert, et la clé ne peut plus être éjectée.
+    /// An upload in progress keeps a file open, and the drive can no longer be ejected.
     func holdShares(on volume: URL) async {
         let root = volume.standardizedFileURL.path
         heldVolumes.insert(root)

@@ -1,10 +1,10 @@
 import Foundation
 import Observation
 
-/// Journal de l'app : affiché dans les téléchargements et gardé dans un fichier.
+/// Log of the app: shown with the downloads and kept in a file.
 @MainActor @Observable
 final class ActivityLog {
-    enum Level: String { case info = "INFO", warning = "ATTENTION", error = "ERREUR" }
+    enum Level: String { case info = "INFO", warning = "WARNING", error = "ERROR" }
 
     struct Line: Identifiable {
         let id: Int
@@ -17,7 +17,7 @@ final class ActivityLog {
         }
     }
 
-    /// Du plus ancien au plus récent.
+    /// From oldest to most recent.
     private(set) var lines: [Line] = []
     @ObservationIgnored let fileURL: URL
     @ObservationIgnored private var handle: FileHandle?
@@ -26,9 +26,9 @@ final class ActivityLog {
     init(folder: URL) {
         fileURL = folder.appendingPathComponent("journal.log")
         let fm = FileManager.default
-        // Repart de zéro au-delà de 2 Mo, en gardant le précédent.
+        // Starts afresh beyond 2 MB, keeping the previous one.
         if let size = try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? Int, size > 2_000_000 {
-            let old = folder.appendingPathComponent("journal-precedent.log")
+            let old = folder.appendingPathComponent("journal-previous.log")
             try? fm.removeItem(at: old)
             try? fm.moveItem(at: fileURL, to: old)
         }

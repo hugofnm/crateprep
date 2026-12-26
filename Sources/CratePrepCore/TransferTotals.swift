@@ -1,6 +1,6 @@
 import Foundation
 
-/// Octets échangés sur Soulseek depuis le premier démarrage de slskd.
+/// Bytes exchanged on Soulseek since slskd was first started.
 public struct TransferTotals: Equatable, Sendable {
     public var downloaded: Int64 = 0
     public var uploaded: Int64 = 0
@@ -10,7 +10,7 @@ public struct TransferTotals: Equatable, Sendable {
         self.uploaded = uploaded
     }
 
-    /// Lit l'historique de slskd, même à l'arrêt. Son API, elle, compte en entier les fichiers interrompus.
+    /// Reads the slskd history, even when it is stopped. Its API counts interrupted files in full.
     public init(slskdHistory url: URL) throws {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let rows = try EncryptedDatabase(url, key: nil).rows("SELECT Direction, SUM(BytesTransferred) AS Bytes FROM Transfers GROUP BY Direction")
@@ -24,6 +24,6 @@ public struct TransferTotals: Equatable, Sendable {
         }
     }
 
-    /// Envoyé divisé par téléchargé, `nil` tant que rien n'a été téléchargé.
+    /// Sent divided by downloaded, `nil` as long as nothing has been downloaded.
     public var ratio: Double? { downloaded > 0 ? Double(uploaded) / Double(downloaded) : nil }
 }

@@ -14,11 +14,11 @@ struct CratePrepApp: App {
         .defaultSize(width: 1080, height: 720)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("À propos de CratePrep") { AboutPanel.show(history: model.slskdManager.historyURL) }
+                Button("About CratePrep") { AboutPanel.show(history: model.slskdManager.historyURL) }
             }
-            // ⌘Z reste celui des champs de texte.
+            // ⌘Z remains that of text fields.
             CommandGroup(after: .undoRedo) {
-                Button(model.undoActions.last.map { "Revenir sur : \($0.label)" } ?? "Revenir sur la dernière action") { model.undo() }
+                Button(model.undoActions.last.map { "Undo: \($0.label)" } ?? "Undo Last Action") { model.undo() }
                     .keyboardShortcut("z", modifiers: [.command, .option])
                     .disabled(model.undoActions.isEmpty)
             }

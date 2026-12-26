@@ -1,10 +1,10 @@
 import Foundation
 
-/// Place que prendront des morceaux une fois rangés.
+/// Space that tracks will take once filed.
 public enum SpaceEstimate {
-    /// Octets par seconde. Une moyenne pour le FLAC, dont la taille dépend du morceau.
+    /// Bytes per second. An average for FLAC, whose size depends on the track.
     static func rate(_ format: AudioPreference, _ rules: ConversionRules) -> Double {
-        // La plupart des morceaux sont à 44,1 kHz ; la qualité d'origine dépasse rarement 24 bits.
+        // Most tracks are at 44.1 kHz; the original quality rarely exceeds 24-bit.
         let pcm = 44_100.0 * 2 * (rules.lossless == .compatible ? 2 : 3)
         return switch format {
         case .aiff, .wav: pcm
@@ -17,7 +17,7 @@ public enum SpaceEstimate {
         let seconds = tracks.reduce(0.0) { sum, track in
             sum + (track.duration ?? 240) * (extended && !Track.isExtended(track.title) ? 1.6 : 1)
         }
-        // Les tags et la jaquette pèsent environ 200 ko.
+        // Tags and cover weigh about 200 KB.
         return Int64(seconds * rate(format, rules)) + Int64(tracks.count) * 200_000
     }
 }

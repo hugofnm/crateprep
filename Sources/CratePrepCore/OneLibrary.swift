@@ -1,13 +1,13 @@
 import Foundation
 
-/// `exportLibrary.db`, la bibliothèque de la clé que lisent les platines récentes.
+/// `exportLibrary.db`, the drive library read by recent players.
 final class OneLibrary: KeyLibrary {
     typealias Value = EncryptedDatabase.Value
     typealias Row = EncryptedDatabase.Row
 
-    /// La même clé de chiffrement pour toutes les clés USB.
+    /// The same encryption key for every USB drive.
     static let key = "r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls"
-    /// Colonnes qui désignent un morceau : s'il y figure, il sert encore.
+    /// Columns that refer to a track: if it appears there, it is still in use.
     private static let uses = [("playlist_content", "content_id"), ("history_content", "content_id"), ("myTag_content", "content_id"), ("cue", "content_id"),
                                ("recommendedLike", "content_id_1"), ("recommendedLike", "content_id_2")]
     private let database: EncryptedDatabase
@@ -16,7 +16,7 @@ final class OneLibrary: KeyLibrary {
     init(_ url: URL) throws {
         self.url = url
         database = try EncryptedDatabase(url, key: Self.key)
-        // Une clé USB peut être retirée juste après : l'écriture attend le support.
+        // A USB drive can be removed right after: the write waits for the medium.
         try run("PRAGMA fullfsync = 1")
         guard try rows("SELECT dbVersion FROM property").first?["dbVersion"] == "1000" else { throw RekordboxError.unknownVersion }
     }
@@ -33,7 +33,7 @@ final class OneLibrary: KeyLibrary {
 
     private func isHealthy() -> Bool { (try? rows("PRAGMA quick_check"))?.first?["quick_check"] == "ok" }
 
-    /// Réserve l'écriture : jusqu'à `commit`, personne d'autre ne peut modifier la base, qui tient alors dans un seul fichier.
+    /// Reserves writing: until `commit`, nobody else can modify the database, which then fits in a single file.
     func begin() throws {
         guard try rows("PRAGMA wal_checkpoint(TRUNCATE)").first?["busy"] == "0" else { throw RekordboxError.busy }
         try run("BEGIN IMMEDIATE")
@@ -56,7 +56,7 @@ final class OneLibrary: KeyLibrary {
         _ = try? rows("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
-    // MARK: - Lecture
+    // MARK: - Reading
 
     func nodes() throws -> [KeyNode] {
         try rows("SELECT playlist_id, name, playlist_id_parent, attribute FROM playlist ORDER BY sequenceNo").map {
@@ -78,7 +78,7 @@ final class OneLibrary: KeyLibrary {
 
     private static func int(_ text: String?) -> Int { text.flatMap { Int($0) } ?? 0 }
 
-    // MARK: - Écriture
+    // MARK: - Writing
 
     private func named(_ table: String, _ name: String?, _ extra: [(String, Value)] = []) throws -> Value {
         guard let name, !name.isEmpty else { return .null }

@@ -13,6 +13,10 @@ BIN="$(swift build -c release --show-bin-path)"
 cp "$BIN/CratePrep" "$APP/Contents/MacOS/CratePrep"
 # Reads and writes the rekordbox library of the drive, which is encrypted.
 ditto "$BIN/SQLCipher.framework" "$APP/Contents/Frameworks/SQLCipher.framework"
+# Translations of the app: English and French.
+for table in Localizable InfoPlist; do
+    xcrun xcstringstool compile "Resources/$table.xcstrings" --output-directory "$APP/Contents/Resources"
+done
 swift scripts/icon.swift build/AppIcon.iconset
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf build/AppIcon.iconset
@@ -27,10 +31,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>CratePrep</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0.3</string>
-    <key>CFBundleVersion</key><string>1.0.3</string>
-    <key>CFBundleDevelopmentRegion</key><string>fr</string>
-    <key>CFBundleLocalizations</key><array><string>fr</string></array>
+    <key>CFBundleShortVersionString</key><string>1.1.0</string>
+    <key>CFBundleVersion</key><string>1.1.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>fr</string></array>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>

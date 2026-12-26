@@ -1,7 +1,7 @@
 import CratePrepCore
 import SwiftUI
 
-/// Espace occupé sur une clé, par playlist et par usage.
+/// Space used on a drive, by playlist and by purpose.
 struct StorageBar: View {
     var usage: KeyUsage
 
@@ -11,11 +11,11 @@ struct StorageBar: View {
                 HStack(spacing: 2) {
                     ForEach(usage.parts) { part in
                         Rectangle().fill(color(part))
-                            // Une petite part reste visible.
+                            // A small part remains visible.
                             .frame(width: max(3, geometry.size.width * share(part.bytes)))
-                            .help("\(part.name) : \(Self.size(part.bytes))")
+                            .help("\(part.name): \(Self.size(part.bytes))")
                     }
-                    Rectangle().fill(.quaternary).help("Libre : \(Self.size(usage.free))")
+                    Rectangle().fill(.quaternary).help("Free: \(Self.size(usage.free))")
                 }
             }
             .frame(height: 20)
@@ -23,7 +23,7 @@ struct StorageBar: View {
             .accessibilityHidden(true)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .leading)], alignment: .leading, spacing: 6) {
                 ForEach(usage.parts) { legend(AnyShapeStyle(color($0)), $0.name, $0.bytes) }
-                legend(AnyShapeStyle(.quaternary), "Libre", usage.free)
+                legend(AnyShapeStyle(.quaternary), L("Free"), usage.free)
             }
         }
     }
@@ -58,7 +58,7 @@ struct StorageBar: View {
     static func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file)) }
 }
 
-/// Change le nom d'une clé sans rien effacer.
+/// Changes the name of a drive without erasing anything.
 struct RenameSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -69,14 +69,14 @@ struct RenameSheet: View {
     var body: some View {
         let label = disk.name(for: name)
         VStack(alignment: .leading, spacing: 16) {
-            Text("Renommer « \(volume.name) »").font(.title2.bold())
-            TextField("Nom", text: $name).textFieldStyle(.roundedBorder).labelsHidden()
-            Text(label != name && !label.isEmpty ? "Sera écrit « \(label) »." : "Rien n'est effacé. Tes playlists et tes sauvegardes suivent.")
+            Text("Rename “\(volume.name)”").font(.title2.bold())
+            TextField("Name", text: $name).textFieldStyle(.roundedBorder).labelsHidden()
+            Text(label != name && !label.isEmpty ? "Will be written “\(label)”." : "Nothing is erased. Your playlists and backups follow.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("Annuler", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Renommer") {
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Rename") {
                     Task { await model.rename(volume, disk, to: name) }
                     dismiss()
                 }
@@ -89,7 +89,7 @@ struct RenameSheet: View {
     }
 }
 
-/// Prépare une clé vierge : tout est effacé, puis les dossiers des playlists sont recréés.
+/// Prepares a blank drive: everything is erased, then the playlist folders are recreated.
 struct FormatSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -105,31 +105,33 @@ struct FormatSheet: View {
         let backup = model.backups.backups.first { $0.source.isVolume(volume) && $0.lastSuccess != nil }
         let label = KeyDisk.label(name)
         VStack(alignment: .leading, spacing: 16) {
-            Text("Formater « \(volume.name) »").font(.title2.bold())
+            Text("Format “\(volume.name)”").font(.title2.bold())
             Label {
-                Text("Tout ce que contient ce disque de \(StorageBar.size(disk.size)) sera effacé définitivement\(disk.volumes.count > 1 ? ", y compris ses autres volumes : \(disk.volumes.joined(separator: ", "))" : "").")
+                Text(disk.volumes.count > 1
+                    ? "Everything on this \(StorageBar.size(disk.size)) disk will be permanently erased, including its other volumes: \(disk.volumes.joined(separator: ", "))."
+                    : "Everything on this \(StorageBar.size(disk.size)) disk will be permanently erased.")
             } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(warnings(playlists, backup), id: \.self) { text in
                 Label(text, systemImage: "info.circle").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Form {
-                TextField("Nouveau nom", text: $name)
-                if label != name, !label.isEmpty { Text("Sera écrit « \(label) »").font(.caption).foregroundStyle(.secondary) }
-                if backup != nil { Toggle("Remettre les morceaux depuis la sauvegarde", isOn: $restores) }
+                TextField("New name", text: $name)
+                if label != name, !label.isEmpty { Text("Will be written “\(label)”").font(.caption).foregroundStyle(.secondary) }
+                if backup != nil { Toggle("Put the tracks back from the backup", isOn: $restores) }
                 ForEach(free) { playlist in
-                    Toggle("Y ranger aussi « \(playlist.name) »", isOn: Binding { added.contains(playlist.id) } set: { on in
+                    Toggle("Also file “\(playlist.name)” on it", isOn: Binding { added.contains(playlist.id) } set: { on in
                         if on { added.insert(playlist.id) } else { added.remove(playlist.id) }
                     })
                 }
-                TextField("Pour confirmer, écris « \(volume.name) »", text: $typed)
+                TextField("To confirm, type “\(volume.name)”", text: $typed)
             }
-            Text("Format FAT32 avec une table MBR, lisible sur toutes les platines.").font(.callout).foregroundStyle(.secondary)
+            Text("FAT32 format with an MBR table, readable by every player.").font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("Annuler", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                // Pas de raccourci Entrée : effacer demande un vrai clic.
-                Button("Tout effacer et formater", role: .destructive) {
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                // No Return shortcut: erasing requires a real click.
+                Button("Erase Everything and Format", role: .destructive) {
                     let restored = restores ? backup?.id : nil
                     Task { await model.format(volume, disk, name: label, adding: added, restoring: restored) }
                     dismiss()
@@ -146,16 +148,18 @@ struct FormatSheet: View {
     private func warnings(_ playlists: [Playlist], _ backup: Backup?) -> [String] {
         var result: [String] = []
         let filed = playlists.flatMap(\.entries).filter(\.state.isFiled).count
-        if !playlists.isEmpty { result.append("Dossiers recréés : \(playlists.map(\.name).formatted(.list(type: .and).locale(Locale(identifier: "fr_FR")))).") }
+        if !playlists.isEmpty { result.append(L("Folders recreated: \(playlists.map(\.name).formatted(.list(type: .and))).")) }
         if filed > 0 {
             if let date = backup?.lastSuccess {
-                result.append("\(filed > 1 ? "\(filed) morceaux y sont rangés" : "1 morceau y est rangé"). Dernière sauvegarde \(date.formatted(.relative(presentation: .named)))\(model.hasFiled ? ", et des morceaux ont été rangés depuis" : "").")
+                let when = date.formatted(.relative(presentation: .named))
+                result.append(model.hasFiled ? L("\(filed) tracks are filed on it. Last backup \(when), and tracks have been filed since.")
+                    : L("\(filed) tracks are filed on it. Last backup \(when)."))
             } else {
-                result.append("\(filed > 1 ? "\(filed) morceaux y sont rangés" : "1 morceau y est rangé"), sans sauvegarde : il faudra les récupérer à nouveau.")
+                result.append(L("\(filed) tracks are filed on it, without a backup: they will have to be collected again."))
             }
         }
         for copy in model.backups.backups where copy.target.isVolume(volume) {
-            result.append("Ce disque contient la sauvegarde de « \(copy.source.volumeName) » : elle sera perdue.")
+            result.append(L("This disk contains the backup of “\(copy.source.volumeName)”: it will be lost."))
         }
         return result
     }

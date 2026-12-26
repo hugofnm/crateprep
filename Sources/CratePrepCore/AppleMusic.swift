@@ -5,11 +5,11 @@ public enum AppleMusicError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidLink: "Ce n'est pas un lien de playlist Apple Music, Deezer ou Spotify."
-        case .privatePlaylist: "Cette playlist est privée. Dans Musique, partage-la puis colle le lien de partage."
-        case .notFound: "Playlist introuvable. Vérifie qu'elle est bien publique."
-        case .unreadable: "La page Apple Music a changé de format, impossible de lire la playlist."
-        case .http(let code): "Apple Music a répondu avec une erreur (\(code)). Réessaie dans un instant."
+        case .invalidLink: L("This is not an Apple Music, Deezer or Spotify playlist link.")
+        case .privatePlaylist: L("This playlist is private. In Music, share it, then paste the sharing link.")
+        case .notFound: L("Playlist not found. Check that it is public.")
+        case .unreadable: L("The Apple Music page has changed format, the playlist cannot be read.")
+        case .http(let code): L("Apple Music responded with an error (\(code)). Try again in a moment.")
         }
     }
 }
@@ -21,7 +21,7 @@ public struct AppleMusicClient: Sendable {
 
     public func playlist(_ link: PlaylistLink) async throws -> Playlist {
         var request = URLRequest(url: link.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        // Sans agent de navigateur, Apple peut servir une page sans les données.
+        // Without a browser user agent, Apple may serve a page without the data.
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
                          forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
@@ -29,7 +29,7 @@ public struct AppleMusicClient: Sendable {
         if status == 404 { throw AppleMusicError.notFound }
         guard status == 200 else { throw AppleMusicError.http(status) }
         var playlist = try Self.parse(html: data, link: link)
-        // Les compléments sont facultatifs : sans eux, il manque seulement genre, année et numéro de piste.
+        // The extra details are optional: without them, only genre, year and track number are missing.
         await enrich(&playlist, storefront: link.storefront)
         return playlist
     }

@@ -1,7 +1,7 @@
 import AppKit
 import CratePrepCore
 
-/// Fenêtre « À propos » de macOS, complétée par les échanges Soulseek.
+/// The macOS "About" window, completed with the Soulseek exchanges.
 @MainActor enum AboutPanel {
     static func show(history: URL) {
         Task {
@@ -21,12 +21,12 @@ import CratePrepCore
     }
 
     private static func text(_ totals: TransferTotals?) -> String {
-        guard let totals else { return "Statistiques Soulseek illisibles" }
+        guard let totals else { return L("Soulseek statistics unreadable") }
         let size = ByteCountFormatStyle(style: .file, allowedUnits: [.mb, .gb, .tb], spellsOutZero: false)
-        return """
-        Téléchargé : \(totals.downloaded.formatted(size))
-        Envoyé : \(totals.uploaded.formatted(size))
-        Ratio : \(totals.ratio?.formatted(.number.precision(.fractionLength(2))) ?? "–")
-        """
+        return [
+            L("Downloaded: \(totals.downloaded.formatted(size))"),
+            L("Uploaded: \(totals.uploaded.formatted(size))"),
+            L("Ratio: \(totals.ratio?.formatted(.number.precision(.fractionLength(2))) ?? "–")"),
+        ].joined(separator: "\n")
     }
 }

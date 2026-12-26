@@ -2,8 +2,8 @@ import AppKit
 import ApplicationServices
 import CratePrepCore
 
-/// Fait importer un dossier par rekordbox, comme on le ferait à la main : rekordbox analyse ensuite tout seul les nouveaux morceaux.
-/// Il ne propose rien d'autre pour cela, et sa base n'est jamais modifiée par l'app.
+/// Has rekordbox import a folder, as one would by hand: rekordbox then analyses the new tracks by itself.
+/// It offers no other way to do this, and the app never modifies its database.
 @MainActor
 enum RekordboxImporter {
     enum Failure: LocalizedError {
@@ -11,13 +11,13 @@ enum RekordboxImporter {
 
         var errorDescription: String? {
             switch self {
-            case .notInstalled: "rekordbox n'est pas installé."
-            case .notAllowed: "Autorise CratePrep dans Réglages Système › Confidentialité et sécurité › Accessibilité, puis réessaie."
-            case .notReady: "rekordbox ne répond pas. Ferme ses fenêtres de dialogue, puis réessaie."
-            case .menuNotFound: "Le menu d'import de rekordbox est introuvable."
-            case .panelNotFound: "La fenêtre d'import de rekordbox ne s'est pas ouverte."
-            case .wrongFolder: "Le dossier n'a pas pu être choisi dans rekordbox. Rien n'a été importé."
-            case .interrupted: "Une autre app est passée devant rekordbox. Rien n'a été importé."
+            case .notInstalled: L("rekordbox is not installed.")
+            case .notAllowed: L("Allow CratePrep in System Settings › Privacy & Security › Accessibility, then try again.")
+            case .notReady: L("rekordbox is not responding. Close its dialog windows, then try again.")
+            case .menuNotFound: L("The import menu of rekordbox could not be found.")
+            case .panelNotFound: L("The import window of rekordbox did not open.")
+            case .wrongFolder: L("The folder could not be selected in rekordbox. Nothing was imported.")
+            case .interrupted: L("Another app came in front of rekordbox. Nothing was imported.")
             }
         }
     }
@@ -28,10 +28,10 @@ enum RekordboxImporter {
 
     static var isAllowed: Bool { AXIsProcessTrusted() }
 
-    /// Affiche la demande de macOS si l'autorisation manque.
+    /// Shows the macOS prompt if the permission is missing.
     @discardableResult static func askPermission() -> Bool { AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
 
-    /// Renvoie `true` si rekordbox a été ouvert pour l'occasion.
+    /// Returns `true` if rekordbox was opened for the occasion.
     static func open() async throws -> Bool {
         if running != nil { return false }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { throw Failure.notInstalled }
@@ -39,7 +39,7 @@ enum RekordboxImporter {
         return true
     }
 
-    /// Pendant son démarrage, rekordbox ignore la demande : elle est répétée.
+    /// While starting up, rekordbox ignores the request: it is repeated.
     static func quit() async {
         for _ in 0..<10 {
             guard let app = running else { return }
@@ -56,17 +56,17 @@ enum RekordboxImporter {
         guard let item = await wait(seconds: 60, { importItem(root) }) else { throw running == nil ? Failure.notReady : Failure.menuNotFound }
         guard openPanel(root) == nil else { throw Failure.notReady }
 
-        // Le menu existe avant que rekordbox soit prêt.
+        // The menu exists before rekordbox is ready.
         guard await wait(seconds: 60, { root.children(kAXWindowsAttribute).isEmpty ? nil : true }) != nil else { throw Failure.notReady }
         try await Task.sleep(for: .seconds(2))
-        // La fenêtre d'import peut bloquer la réponse : seule son apparition compte. Au démarrage, un premier essai peut être ignoré.
+        // The import window can block the answer: only its appearance matters. During startup, a first attempt may be ignored.
         var opened: Element?
         for _ in 0..<8 where opened == nil {
             (importItem(root) ?? item).press()
             opened = await wait(seconds: 6) { openPanel(root) }
         }
         guard let panel = opened else { throw Failure.panelNotFound }
-        // Un essai répété peut ouvrir une deuxième fenêtre après la première.
+        // A repeated attempt can open a second window after the first one.
         defer { Task { if let extra = await wait(seconds: 3, { openPanel(root) }) { extra.button("CancelButton")?.press() } } }
         do { try await choose(folder, in: panel, of: root, app) } catch {
             panel.button("CancelButton")?.press()
@@ -74,7 +74,7 @@ enum RekordboxImporter {
         }
     }
 
-    /// Menu Fichier › Importer › Importer un dossier, reconnu à sa place : les titres changent avec la langue.
+    /// Menu File › Import › Import Folder, recognized by its position: the titles change with the language.
     private static func importItem(_ root: Element) -> Element? {
         guard let bar = root.element(kAXMenuBarAttribute), case let menus = bar.children, menus.count > 3,
               let first = menus[2].children.first?.children.first, case let items = first.children.first?.children ?? [], items.count == 3,
@@ -92,14 +92,14 @@ enum RekordboxImporter {
     private static func choose(_ folder: URL, in panel: Element, of root: Element, _ app: NSRunningApplication) async throws {
         app.activate()
         guard await wait(seconds: 5, { app.isActive ? true : nil }) != nil else { throw Failure.interrupted }
-        // ⇧⌘G : « Aller au dossier ».
+        // ⇧⌘G: "Go to Folder".
         try press(5, [.maskCommand, .maskShift], app)
         guard let field = await wait(seconds: 5, { panel.first(depth: 6) { $0.string(kAXIdentifierAttribute) == "PathTextField" } }) else { throw Failure.wrongFolder }
         AXUIElementSetAttributeValue(field.raw, kAXValueAttribute as CFString, (folder.path + "/") as CFString)
         try await Task.sleep(for: .milliseconds(700))
         guard field.string(kAXValueAttribute)?.hasPrefix(folder.path) == true else { throw Failure.wrongFolder }
         try press(36, [], app)
-        // Le dossier affiché doit être le bon : sinon rekordbox importerait un autre dossier.
+        // The folder shown must be the right one: otherwise rekordbox would import another folder.
         let name = folder.lastPathComponent.precomposedStringWithCanonicalMapping
         guard let button = await wait(seconds: 5, { () -> Element? in
             let isGone = panel.first(depth: 6) { $0.string(kAXIdentifierAttribute) == "PathTextField" } == nil
@@ -113,7 +113,7 @@ enum RekordboxImporter {
         guard await wait(seconds: 10, { openPanel(root) == nil ? true : nil }) != nil else { throw Failure.wrongFolder }
     }
 
-    /// Les touches vont à l'app de devant : on s'assure juste avant que c'est bien rekordbox.
+    /// Keystrokes go to the frontmost app: make sure right before that it really is rekordbox.
     private static func press(_ key: CGKeyCode, _ flags: CGEventFlags, _ app: NSRunningApplication) throws {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { throw Failure.interrupted }
         let source = CGEventSource(stateID: .privateState)
@@ -133,7 +133,7 @@ enum RekordboxImporter {
         }
     }
 
-    /// Un élément de l'interface de rekordbox.
+    /// An element of the rekordbox interface.
     private struct Element {
         let raw: AXUIElement
         init(_ raw: AXUIElement) { self.raw = raw }
@@ -157,7 +157,7 @@ enum RekordboxImporter {
             first(depth: 3) { $0.string(kAXRoleAttribute) == kAXButtonRole && $0.string(kAXIdentifierAttribute) == identifier }
         }
 
-        /// Les listes de fichiers peuvent être immenses : elles ne sont pas parcourues.
+        /// File lists can be huge: they are not walked through.
         func first(depth: Int, _ matches: (Element) -> Bool) -> Element? {
             if matches(self) { return self }
             guard depth > 0, !["AXBrowser", kAXOutlineRole, kAXTableRole, kAXListRole].contains(string(kAXRoleAttribute) ?? "") else { return nil }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Une playlist réunie dans une master playlist, telle que lue lors de la dernière synchronisation.
+/// A playlist combined into a master playlist, as read during the last sync.
 public struct PlaylistSource: Codable, Identifiable, Sendable {
     public var id: String
     public var url: URL
@@ -19,13 +19,13 @@ public struct PlaylistSource: Codable, Identifiable, Sendable {
         tracks = playlist.entries.map(\.track)
     }
 
-    /// La même playlist, redevenue indépendante.
+    /// The same playlist, independent again.
     public var playlist: Playlist {
         Playlist(id: id, url: url, name: name, curator: curator, announcedCount: announcedCount, entries: Playlist.entries(from: tracks))
     }
 }
 
-/// Deux morceaux de la master playlist qui sont peut-être le même.
+/// Two tracks of the master playlist that may be the same.
 public struct DuplicateDoubt: Codable, Hashable, Identifiable, Sendable {
     public var first: String
     public var second: String
@@ -33,11 +33,11 @@ public struct DuplicateDoubt: Codable, Hashable, Identifiable, Sendable {
     public var id: String { "\(first)|\(second)" }
 }
 
-/// Choix de l'utilisateur sur une paire de `songID`.
+/// The user's choice about a pair of `songID`s.
 public struct DuplicateDecision: Codable, Hashable, Sendable {
     public var first: String
     public var second: String
-    /// Le morceau à garder s'il s'agit d'un doublon, `nil` si les deux sont différents.
+    /// The track to keep if it is a duplicate, `nil` if the two are different.
     public var keep: String?
 
     public init(_ first: String, _ second: String, keep: String?) {
@@ -61,7 +61,7 @@ public enum PlaylistMerger {
         var sources: [String]
     }
 
-    /// Réunit les playlists dans l'ordre. Un doublon sûr est fusionné ; un doute est signalé sans rien fusionner.
+    /// Combines the playlists in order. A sure duplicate is merged; a doubt is reported without merging anything.
     public static func merge(_ sources: [PlaylistSource], decisions: [DuplicateDecision]) -> MergeResult {
         var choices: [String: [DuplicateDecision]] = [:]
         for decision in decisions {
@@ -92,7 +92,7 @@ public enum PlaylistMerger {
                 for position in nearby.sorted() {
                     let group = groups[position]
                     let decided = own.isEmpty ? [] : group.members.flatMap { member in own.filter { $0.concerns(track.songID, member.track.songID) } }
-                    // « Ce sont deux morceaux différents » l'emporte sur toute ressemblance.
+                    // "These are two different tracks" prevails over any resemblance.
                     if decided.contains(where: { $0.keep == nil }) { continue }
                     if let keep = decided.first?.keep {
                         chosen = chosen ?? (position, keep)

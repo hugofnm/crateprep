@@ -8,11 +8,11 @@ public struct Track: Codable, Hashable, Sendable {
     public var duration: Double?
     public var composer: String?
     public var artworkTemplate: String?
-    /// Code international de l'enregistrement, identique d'un service à l'autre.
+    /// International code of the recording, identical across services.
     public var isrc: String?
-    /// Album correspondant sur Deezer, pour compléter les informations.
+    /// Matching album on Deezer, used to fill in missing details.
     public var deezerAlbumID: Int?
-    // Compléments fournis par l'API iTunes Lookup ou Deezer.
+    // Extra details provided by the iTunes Lookup API or Deezer.
     public var genre: String?
     public var releaseDate: String?
     public var albumArtist: String?
@@ -42,21 +42,21 @@ public struct Track: Codable, Hashable, Sendable {
         return url
     }
 
-    /// Titre à écrire pour la version longue.
+    /// Title to write for the extended version.
     public var extended: Track {
         var track = self
         guard !Self.isExtended(title) else { return track }
         let short = title.replacingOccurrences(of: #"\s*([\(\[]|-\s)\s*(radio (edit|version|mix)|original( mix)?|edit|single version)\s*([\)\]]|$)"#,
                                                with: "", options: [.regularExpression, .caseInsensitive])
         track.title = (short.isEmpty ? title : short) + " (Extended Mix)"
-        // La durée annoncée est celle de la version courte.
+        // The announced duration is that of the short version.
         track.duration = nil
         return track
     }
 
     public static func isExtended(_ name: String) -> Bool { TitleWords.words(name.replacingOccurrences(of: "_", with: " ")).contains("extended") }
 
-    /// Prend chez `other`, qui est le même morceau, les informations absentes ici.
+    /// Takes from `other`, which is the same track, the details missing here.
     mutating func complete(with other: Track) {
         if album.isEmpty {
             album = other.album
@@ -72,19 +72,19 @@ public struct Track: Codable, Hashable, Sendable {
     }
 }
 
-/// D'où vient un fichier : ceux du dossier surveillé sont déplacés, les autres sont seulement copiés.
+/// Where a file comes from: those in the watched folder are moved, the others are only copied.
 public enum FileOrigin: String, Codable, Sendable {
     case inbox, library
 }
 
 public enum TrackState: Codable, Hashable, Sendable {
     case missing
-    /// Correspondance incertaine : l'utilisateur tranche.
+    /// Uncertain match: the user decides.
     case review(path: String, origin: FileOrigin, reason: String)
-    /// Fichier trouvé, en attente du dossier de destination.
+    /// File found, waiting for the destination folder.
     case ready(path: String, origin: FileOrigin)
     case processing(path: String, origin: FileOrigin)
-    /// Nom du fichier, relatif au dossier de la playlist.
+    /// File name, relative to the playlist folder.
     case done(fileName: String)
     case failed(path: String, origin: FileOrigin, message: String)
 }
@@ -100,58 +100,58 @@ public struct FakeSource: Codable, Hashable, Sendable {
 }
 
 public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
-    /// Identifiant stable d'une ligne : un même morceau peut figurer deux fois dans la playlist.
+    /// Stable identifier of a row: the same track can appear twice in the playlist.
     public var id: String
     public var track: Track
     public var state: TrackState = .missing
     public var rejected: Set<String> = []
-    /// Dans une master playlist : les autres `songID` fusionnés avec ce morceau.
+    /// In a master playlist: the other `songID`s merged with this track.
     public var members: [String]?
-    /// Dans une master playlist : les playlists qui contiennent ce morceau.
+    /// In a master playlist: the playlists that contain this track.
     public var sources: [String]?
-    /// Morceau écarté ; un fichier déjà rangé reste en place.
+    /// Excluded track; a file already filed stays in place.
     public var exclusion: Exclusion?
-    /// Voulu ici même s'il est aussi dans une autre playlist.
+    /// Wanted here even if it is also in another playlist.
     public var allowsCopy: Bool?
-    /// Fichier rangé que le nouveau remplacera.
+    /// Filed file that the new one will replace.
     public var replaces: String?
-    /// Le fichier trouvé est la version longue.
+    /// The file found is the extended version.
     public var isExtended: Bool?
-    /// Dernier essai sans succès sur Soulseek.
+    /// Last unsuccessful attempt on Soulseek.
     public var notFoundAt: Date?
-    /// Faux « sans perte » proposé, et qui l'a envoyé.
+    /// Suspected fake lossless file being offered, and who sent it.
     public var fake: FakeSource?
-    /// Contrôle du fichier rangé.
+    /// Check of the filed file.
     public var report: FileReport?
-    /// Tailles des fichiers Soulseek refusés pour ce morceau : un nouvel essai n'y revient pas.
+    /// Sizes of the Soulseek files rejected for this track: a new attempt does not come back to them.
     public var refusedSizes: Set<Int64>?
 
-    /// Abandonne le fichier proposé : l'ancien reprend sa place, sinon le morceau manque.
+    /// Gives up the proposed file: the old one takes its place back, otherwise the track is missing.
     public mutating func withdraw() {
         state = replaces.map { .done(fileName: $0) } ?? .missing
-        // Nos noms de fichiers gardent la mention.
+        // Our file names keep the mention.
         isExtended = replaces.map(Track.isExtended) == true ? true : nil
         replaces = nil
         fake = nil
     }
 
-    /// Le morceau tel qu'il faut l'écrire dans les tags et le nom du fichier.
+    /// The track as it must be written in the tags and the file name.
     public var filedTrack: Track { isExtended == true ? track.extended : track }
 
-    /// Le contrôle, s'il porte bien sur le fichier rangé actuel.
+    /// The check, if it really is about the current filed file.
     public var currentReport: FileReport? {
         guard case .done(let name) = state, let report, report.fileName == name else { return nil }
         return report
     }
 
-    /// Rangé dans un format sans perte, et pas un faux connu.
+    /// Filed in a lossless format, and not a known fake.
     public var isLossless: Bool {
         guard case .done(let name) = state else { return false }
         if let report = currentReport { return report.isLossless && report.doubt == nil && !report.isDamaged }
         return ["flac", "aiff", "aif", "wav"].contains((name as NSString).pathExtension.lowercased())
     }
 
-    /// Tous les identifiants qui désignent ce morceau.
+    /// Every identifier that refers to this track.
     public var songIDs: Set<String> { Set([track.songID] + (members ?? [])) }
 
     public init(id: String, track: Track) {
@@ -162,32 +162,32 @@ public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
 
 public struct Playlist: Codable, Identifiable, Sendable {
     public var id: String
-    /// Absent pour une master playlist, qui réunit plusieurs liens.
+    /// Absent for a master playlist, which combines several links.
     public var url: URL?
     public var name: String
     public var curator: String?
-    /// Nombre de morceaux annoncé par Apple Music, parfois supérieur à ce que la page publique contient.
+    /// Number of tracks announced by Apple Music, sometimes higher than what the public page contains.
     public var announcedCount: Int?
     public var entries: [TrackEntry]
     public var destination: Destination?
-    /// Playlists réunies ; absent pour une playlist ordinaire.
+    /// Combined playlists; absent for an ordinary playlist.
     public var sources: [PlaylistSource]?
-    /// Paires peut-être en double, à trancher avant de télécharger ou de ranger.
+    /// Possible duplicate pairs, to settle before downloading or filing.
     public var doubts: [DuplicateDoubt]?
     public var decisions: [DuplicateDecision]?
     public var lastSync: Date?
-    /// Morceaux refusés dans cette playlist seulement.
+    /// Tracks rejected in this playlist only.
     public var blacklist: [Track]?
-    /// Cherche d'abord la version longue de chaque morceau.
+    /// Looks for the extended version of each track first.
     public var prefersExtended: Bool?
-    /// Playlist rekordbox de la clé qui suit le dossier.
+    /// rekordbox playlist on the drive that follows the folder.
     public var rekordbox: RekordboxLink?
 
     public var isMaster: Bool { sources != nil }
-    /// Morceaux mis en pause tant qu'un doute n'est pas levé.
+    /// Tracks on hold until a doubt is settled.
     public var heldIDs: Set<String> { Set(openDoubts.flatMap { [$0.first, $0.second] }) }
 
-    /// Doutes encore utiles à trancher : si l'un des deux morceaux est écarté, il n'y a plus de doublon.
+    /// Doubts still worth settling: if one of the two tracks is excluded, there is no duplicate left.
     public var openDoubts: [DuplicateDoubt] {
         guard let doubts, !doubts.isEmpty else { return [] }
         let excluded = Set(entries.lazy.filter { $0.exclusion != nil && $0.state.progress < 5 }.map(\.id))
@@ -203,7 +203,7 @@ public struct Playlist: Codable, Identifiable, Sendable {
         self.entries = entries
     }
 
-    /// Reprend l'avancement d'une version précédente de la même playlist.
+    /// Carries over the progress of a previous version of the same playlist.
     public mutating func inheritProgress(from old: Playlist) {
         destination = old.destination
         blacklist = old.blacklist
@@ -212,10 +212,10 @@ public struct Playlist: Codable, Identifiable, Sendable {
         inheritProgress(from: old.entries)
     }
 
-    /// Reprend l'état des morceaux déjà connus, même si leur identifiant principal a changé après une fusion.
+    /// Carries over the state of known tracks, even if their main identifier changed after a merge.
     public mutating func inheritProgress(from old: [TrackEntry]) {
         let current = Set(entries.map(\.id))
-        // Un morceau conservé garde son propre avancement : un autre ne peut pas le lui prendre.
+        // A track that is kept retains its own progress: another one cannot take it.
         let reserved = Set(old.map(\.id)).intersection(current)
         var byKey: [String: [Int]] = [:]
         for (index, entry) in old.enumerated() {
@@ -245,7 +245,7 @@ public struct Playlist: Codable, Identifiable, Sendable {
         }
     }
 
-    /// Lignes d'une playlist : un morceau répété reçoit un identifiant distinct (« 12#2 »).
+    /// Rows of a playlist: a repeated track gets a distinct identifier ("12#2").
     public static func entries(from tracks: [Track]) -> [TrackEntry] {
         var occurrences: [String: Int] = [:]
         return tracks.map { track in
@@ -257,7 +257,7 @@ public struct Playlist: Codable, Identifiable, Sendable {
 }
 
 extension TrackState {
-    /// Du moins au plus avancé.
+    /// From least to most advanced.
     var progress: Int {
         switch self {
         case .missing: 0

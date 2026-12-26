@@ -2,14 +2,14 @@ import AppKit
 import CratePrepCore
 import Observation
 
-/// Tient les playlists rekordbox de la clé à jour avec les dossiers liés, quand rekordbox est fermé.
+/// Keeps the rekordbox playlists of the drive up to date with the linked folders, when rekordbox is closed.
 @MainActor @Observable
 final class RekordboxCenter {
     enum Phase: Equatable {
         case waitingForRekordbox
         case syncing
         case finished(added: Int, removed: Int, unreadable: Int)
-        /// Trop de fichiers ont disparu d'un coup : l'utilisateur confirme.
+        /// Too many files disappeared at once: the user confirms.
         case asksRemoval(Int)
         case failed(String)
     }
@@ -20,7 +20,7 @@ final class RekordboxCenter {
         var folder: URL
         var volume: URL
         var volumeID: String
-        /// Morceaux rangés, dans l'ordre de la playlist.
+        /// Filed tracks, in the order of the playlist.
         var order: [(name: String, track: Track)]
         var canWatch: Bool
     }
@@ -38,26 +38,26 @@ final class RekordboxCenter {
     }
 
     private(set) var phases: [String: Phase] = [:]
-    /// Morceaux de la clé que rekordbox n'a pas encore analysés.
+    /// Tracks of the drive that rekordbox has not analysed yet.
     private(set) var unanalysed: [String: Int] = [:]
-    /// Ce que rekordbox doit encore analyser sur le Mac.
+    /// What rekordbox still has to analyse on the Mac.
     private(set) var needs: [String: AnalysisNeeds] = [:]
-    /// Fichiers du dossier que rekordbox a sortis de la playlist.
+    /// Files of the folder that rekordbox took out of the playlist.
     private(set) var withdrawn: [String: Set<String>] = [:]
     private(set) var isSyncing = false
-    /// Playlist que rekordbox est en train d'analyser, et ce qu'il reste.
+    /// Playlist that rekordbox is analysing, and what is left.
     private(set) var analysing: (id: String, left: Int)?
     private(set) var analysisError: String?
 
     enum Permission { case off, later, now }
     @ObservationIgnored var canAnalyse: () -> Permission = { .off }
-    /// Fichiers déjà proposés à rekordbox : un son qu'il ne sait pas analyser ne le rouvre pas sans fin.
+    /// Files already offered to rekordbox: a sound it cannot analyse does not reopen it endlessly.
     @ObservationIgnored private var attempted: Set<String> = []
     @ObservationIgnored private let attemptsFile: URL
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var automaticAnalysis: Task<Void, Never>?
 
-    /// Les playlists liées dont la clé est branchée et libre ; `nil` s'il faut attendre.
+    /// The linked playlists whose drive is plugged in and free; `nil` if it is necessary to wait.
     @ObservationIgnored var jobs: () -> [Job]? = { [] }
     @ObservationIgnored var onSync: (_ id: String, _ playlist: [String], _ volume: String, RekordboxResult) -> Void = { _, _, _, _ in }
     @ObservationIgnored private let log: ActivityLog
@@ -66,12 +66,12 @@ final class RekordboxCenter {
     @ObservationIgnored private var wantsSync = false
     @ObservationIgnored private var watchers: [String: (folder: URL, watcher: FolderWatcher)] = [:]
     @ObservationIgnored private var allowsRemovals: Set<String> = []
-    /// État des fichiers à la dernière synchronisation réussie : s'il n'a pas bougé, la clé n'est pas touchée.
+    /// State of the files at the last successful sync: if it has not changed, the drive is not touched.
     @ObservationIgnored private var signatures: [String: Int] = [:]
 
     init(log: ActivityLog, folder: URL) {
         self.log = log
-        backups = folder.appendingPathComponent("Copies rekordbox")
+        backups = LegacyFolder.moved("rekordbox copies", formerly: "Copies rekordbox", in: folder)
         attemptsFile = folder.appendingPathComponent("analyses.json")
         if let data = try? Data(contentsOf: attemptsFile) { attempted = (try? JSONDecoder().decode(Set<String>.self, from: data)) ?? [] }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -83,7 +83,7 @@ final class RekordboxCenter {
     private nonisolated static func isRekordbox(_ app: NSRunningApplication) -> Bool { app.bundleIdentifier?.hasPrefix("com.pioneerdj.rekordbox") == true }
     private nonisolated static var isRunning: Bool { NSWorkspace.shared.runningApplications.contains { isRekordbox($0) && !$0.isTerminated } }
 
-    /// Regroupe les demandes rapprochées.
+    /// Groups requests that are close together.
     func request(after delay: Duration = .seconds(3)) {
         wantsSync = true
         guard !isSyncing else { return }
@@ -95,7 +95,7 @@ final class RekordboxCenter {
         }
     }
 
-    /// Le lien vient de changer : la clé est relue même si aucun fichier n'a bougé.
+    /// The link has just changed: the drive is read again even if no file has moved.
     func linkChanged(_ id: String) {
         withdrawn[id] = nil
         signatures[id] = nil
@@ -118,10 +118,10 @@ final class RekordboxCenter {
         watchers[id] = nil
     }
 
-    /// La surveillance d'un dossier ne doit pas retenir la clé.
+    /// Watching a folder must not hold the drive back.
     func releaseKeys() { watchers = [:] }
 
-    /// Attend la fin de la synchronisation demandée.
+    /// Waits for the end of the requested sync.
     func syncNow() async {
         request(after: .zero)
         while isSyncing || wantsSync { try? await Task.sleep(for: .milliseconds(200)) }
@@ -153,18 +153,18 @@ final class RekordboxCenter {
                 allowsRemovals.remove(job.id)
                 signatures[job.id] = outcome.signature
                 if result.added + result.removed > 0 {
-                    log.info("rekordbox « \(job.link.name) » : \(result.added) ajouté\(result.added > 1 ? "s" : ""), \(result.removed) retiré\(result.removed > 1 ? "s" : "")")
+                    log.info(L("rekordbox “\(job.link.name)”: \(result.added) added, \(result.removed) removed"))
                 }
-                if result.completed > 0 { log.info("rekordbox « \(job.link.name) » : jaquette ou analyse ajoutée à \(result.completed) morceau\(result.completed > 1 ? "x" : "")") }
+                if result.completed > 0 { log.info(L("rekordbox “\(job.link.name)”: cover or analysis added to \(result.completed) tracks")) }
                 phases[job.id] = result.withheld > 0 ? .asksRemoval(result.withheld) : .finished(added: result.added, removed: result.removed, unreadable: outcome.unreadable)
                 onSync(job.id, job.link.playlist, job.volumeID, result)
             } else if let error = outcome.error {
-                if old != .failed(error) { log.error("rekordbox « \(job.link.name) » : \(error)") }
+                if old != .failed(error) { log.error(L("rekordbox “\(job.link.name)”: \(error)")) }
                 phases[job.id] = .failed(error)
             } else if outcome.isWaiting {
                 phases[job.id] = .waitingForRekordbox
             } else {
-                // Rien n'a bougé : le dernier résultat reste affiché.
+                // Nothing has changed: the last result stays displayed.
                 switch old {
                 case .finished?, .asksRemoval?: phases[job.id] = old
                 default: phases[job.id] = job.link.lastSync == nil ? nil : .finished(added: 0, removed: 0, unreadable: 0)
@@ -180,7 +180,7 @@ final class RekordboxCenter {
         followAnalysis()
     }
 
-    /// Pendant une réanalyse faite à la main, compte ce qu'il reste : fermer rekordbox trop tôt l'interrompt.
+    /// During a reanalysis done by hand, counts what is left: closing rekordbox too early interrupts it.
     private func followAnalysis() {
         guard following == nil, needs.values.contains(where: { !$0.known.isEmpty }), Self.isRunning else { return }
         following = Task { [weak self] in
@@ -198,13 +198,13 @@ final class RekordboxCenter {
         }
     }
 
-    // MARK: - Analyse par rekordbox
+    // MARK: - Analysis by rekordbox
 
-    /// Attend un moment calme, puis fait analyser ce qui est nouveau.
+    /// Waits for a quiet moment, then has what is new analysed.
     private func scheduleAnalysis() {
         guard canAnalyse() != .off, automaticAnalysis == nil, analysing == nil else { return }
         automaticAnalysis = Task { [weak self] in
-            // Regroupe les morceaux qui arrivent les uns après les autres.
+            // Groups the tracks that arrive one after the other.
             try? await Task.sleep(for: .seconds(30))
             while let self, self.canAnalyse() == .later || self.isSyncing || self.wantsSync { try? await Task.sleep(for: .seconds(15)) }
             guard let self else { return }
@@ -214,8 +214,8 @@ final class RekordboxCenter {
         }
     }
 
-    /// Fait importer les dossiers liés par rekordbox, attend la fin de l'analyse, puis le ferme s'il était fermé.
-    /// `id` limite à une playlist. La synchronisation qui suit la fermeture copie l'analyse sur la clé.
+    /// Has rekordbox import the linked folders, waits for the end of the analysis, then closes it if it was closed.
+    /// `id` limits to one playlist. The sync that follows the closing copies the analysis to the drive.
     func analyse(_ id: String? = nil, onlyNew: Bool = false) async {
         guard analysing == nil, let jobs = jobs()?.filter({ id == nil || $0.id == id }) else { return }
         analysisError = nil
@@ -232,30 +232,30 @@ final class RekordboxCenter {
                     throw RekordboxImporter.Failure.notAllowed
                 }
                 analysing = (job.id, left.count)
-                log.info("rekordbox « \(job.link.name) » : \(left.count) morceau\(left.count > 1 ? "x" : "") à analyser")
+                log.info(L("rekordbox “\(job.link.name)”: \(left.count) tracks to analyse"))
                 if try await RekordboxImporter.open() { isOurs = true }
                 try await RekordboxImporter.importFolder(job.folder)
                 attempted.formUnion(left)
                 try? JSONEncoder().encode(attempted).write(to: attemptsFile, options: .atomic)
                 let missing = await waitForAnalysis(of: left, job)
-                if missing > 0 { log.warning("rekordbox « \(job.link.name) » : \(missing) morceau\(missing > 1 ? "x" : "") sans analyse") }
+                if missing > 0 { log.warning(L("rekordbox “\(job.link.name)”: \(missing) tracks without analysis")) }
             }
         } catch {
             analysisError = error.localizedDescription
-            log.error("Analyse rekordbox : \(error.localizedDescription)")
+            log.error(L("rekordbox analysis: \(error.localizedDescription)"))
         }
-        // Ouvert par l'utilisateur, il reste ouvert ; la clé est mise à jour quand il le ferme.
+        // Opened by the user, it stays open; the drive is updated when they close it.
         if isOurs { await RekordboxImporter.quit() }
         analysing = nil
         request()
     }
 
-    /// Renonce si rien n'avance pendant cinq minutes. Renvoie le nombre de morceaux restés sans analyse.
+    /// Gives up if nothing moves for five minutes. Returns the number of tracks left without analysis.
     private func waitForAnalysis(of files: Set<String>, _ job: Job) async -> Int {
         var left = files.count, progress = Date(), seen: [Date?] = []
         while left > 0, Date().timeIntervalSince(progress) < 300, RekordboxImporter.running != nil {
             try? await Task.sleep(for: .seconds(5))
-            // Rien n'a été écrit : inutile de relire la collection.
+            // Nothing was written: no need to read the collection again.
             let change = MacCollection.lastChange()
             guard change != seen, let waiting = try? await Self.waiting(job) else { continue }
             seen = change
@@ -264,7 +264,7 @@ final class RekordboxCenter {
             left = count
             analysing = (job.id, left)
         }
-        // Laisse rekordbox finir d'écrire le dernier morceau.
+        // Lets rekordbox finish writing the last track.
         if left == 0 { try? await Task.sleep(for: .seconds(10)) }
         return left
     }
@@ -272,7 +272,7 @@ final class RekordboxCenter {
     private nonisolated static func waiting(_ job: Job) async throws -> AnalysisNeeds {
         try await Task.detached(priority: .utility) {
             let files = RekordboxSync.files(in: job.folder, on: job.volume, order: job.order) ?? []
-            // Un morceau écarté dans rekordbox n'a pas à être analysé.
+            // A track left out in rekordbox does not need to be analysed.
             let withdrawn = RekordboxSync.withdrawn(job.link, on: job.volume, id: job.volumeID, files: files)
             return try RekordboxSync.waitingForAnalysis(files.filter { !withdrawn.contains($0.path) }, on: job.volume)
         }.value

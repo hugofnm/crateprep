@@ -1,15 +1,15 @@
 import CratePrepCore
 import Foundation
 
-/// Gère le binaire slskd : téléchargement, configuration et cycle de vie du processus.
+/// Manages the slskd binary: download, configuration and process life cycle.
 final class SlskdManager: @unchecked Sendable {
     let baseDir: URL
     let binaryURL: URL
     let configURL: URL
     let dataDir: URL
-    /// Sortie de slskd depuis son dernier démarrage.
+    /// Output of slskd since it was last started.
     let logURL: URL
-    /// Historique des transferts, tenu par slskd.
+    /// History of transfers, kept by slskd.
     var historyURL: URL { dataDir.appendingPathComponent("data/transfers.db") }
     let apiKey: String
     let port: Int
@@ -17,7 +17,7 @@ final class SlskdManager: @unchecked Sendable {
     private var process: Process?
     private let session: URLSession
 
-    /// Appelé si slskd s'arrête sans qu'on le lui demande.
+    /// Called if slskd stops without being asked to.
     var onUnexpectedExit: (@Sendable () -> Void)?
 
     var isInstalled: Bool { FileManager.default.fileExists(atPath: binaryURL.path) }
@@ -29,7 +29,7 @@ final class SlskdManager: @unchecked Sendable {
         configURL = baseDir.appendingPathComponent("appsettings.yml")
         dataDir = baseDir.appendingPathComponent("data")
         logURL = baseDir.appendingPathComponent("slskd.log")
-        // CRATEPREP_PORT évite de croiser une autre copie de l'app pendant un essai.
+        // CRATEPREP_PORT avoids running into another copy of the app during a test.
         port = ProcessInfo.processInfo.environment["CRATEPREP_PORT"].flatMap { Int($0) } ?? 50300
         self.session = session
 
@@ -51,7 +51,7 @@ final class SlskdManager: @unchecked Sendable {
         let fm = FileManager.default
         try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
 
-        progress("Recherche de la dernière version…")
+        progress(L("Looking for the latest version…"))
         let releaseURL = URL(string: "https://api.github.com/repos/slskd/slskd/releases/latest")!
         var releaseRequest = URLRequest(url: releaseURL, timeoutInterval: 15)
         releaseRequest.setValue("CratePrep", forHTTPHeaderField: "User-Agent")
@@ -73,7 +73,7 @@ final class SlskdManager: @unchecked Sendable {
             throw SlskdInstallError.noAsset
         }
 
-        progress("Téléchargement de slskd…")
+        progress(L("Downloading slskd…"))
         var downloadRequest = URLRequest(url: downloadURL, timeoutInterval: 300)
         downloadRequest.setValue("CratePrep", forHTTPHeaderField: "User-Agent")
         let (zipData, response) = try await session.data(for: downloadRequest)
@@ -81,7 +81,7 @@ final class SlskdManager: @unchecked Sendable {
             throw SlskdInstallError.downloadFailed
         }
 
-        progress("Installation…")
+        progress(L("Installing…"))
         let zipFile = baseDir.appendingPathComponent("slskd-download.zip")
         try zipData.write(to: zipFile)
         defer { try? fm.removeItem(at: zipFile) }
@@ -100,7 +100,7 @@ final class SlskdManager: @unchecked Sendable {
         unzip.waitUntilExit()
         guard unzip.terminationStatus == 0 else { throw SlskdInstallError.extractFailed }
 
-        // Le binaire est soit directement dans extract/, soit dans un sous-dossier.
+        // The binary is either directly in extract/, or in a subfolder.
         let binary = Self.findBinary(in: extractDir)
         guard let binary else { throw SlskdInstallError.binaryNotFound }
 
@@ -114,7 +114,7 @@ final class SlskdManager: @unchecked Sendable {
         try? xattr.run()
         xattr.waitUntilExit()
 
-        progress("Prêt")
+        progress(L("Ready"))
     }
 
     private static func findBinary(in dir: URL) -> URL? {
@@ -131,8 +131,8 @@ final class SlskdManager: @unchecked Sendable {
 
     // MARK: - Configuration
 
-    // slskd refuse de démarrer si une valeur est invalide (0 est interdit pour `slots` et `retention`).
-    // Ne pas ajouter `retention.files.complete` : slskd effacerait des fichiers du dossier de téléchargement.
+    // slskd refuses to start if a value is invalid (0 is forbidden for `slots` and `retention`).
+    // Do not add `retention.files.complete`: slskd would delete files from the download folder.
     func writeConfig(username: String, password: String, finishedDir: URL, incompleteDir: URL, sharedFolders: [String]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
@@ -140,8 +140,8 @@ final class SlskdManager: @unchecked Sendable {
         try fm.createDirectory(at: finishedDir, withIntermediateDirectories: true)
 
         let shares = sharedFolders.isEmpty ? " []" : sharedFolders.map { "\n    - '\(Self.escapeYAML($0))'" }.joined()
-        // Pas de `no_share_scan` : sans analyse, l'index des partages n'existe pas et chaque recherche
-        // reçue du réseau écrit une erreur (des centaines de Mo de journal en quelques heures).
+        // No `no_share_scan`: without a scan, the share index does not exist and every search
+        // received from the network writes an error (hundreds of MB of logs within a few hours).
         let yaml = """
         soulseek:
           username: '\(Self.escapeYAML(username))'
@@ -189,11 +189,11 @@ final class SlskdManager: @unchecked Sendable {
         guard isInstalled else { throw SlskdInstallError.binaryNotFound }
         stop()
 
-        // Exigé au démarrage à côté du binaire, même sans interface web.
+        // Required at startup next to the binary, even without a web interface.
         let fm = FileManager.default
         try fm.createDirectory(at: baseDir.appendingPathComponent("wwwroot"), withIntermediateDirectories: true)
         try Data().write(to: logURL)
-        // Journaux d'anciennes versions, parfois énormes ; slskd écrit désormais dans `logURL`.
+        // Logs from older versions, sometimes huge; slskd now writes to `logURL`.
         AudioScanner.sweep(dataDir.appendingPathComponent("logs"), olderThan: 0)
         let log = try FileHandle(forWritingTo: logURL)
         defer { try? log.close() }
@@ -224,7 +224,7 @@ final class SlskdManager: @unchecked Sendable {
         process = nil
     }
 
-    /// Attend que slskd soit identifié auprès du serveur Soulseek, jusqu'à 30 secondes.
+    /// Waits until slskd is logged in to the Soulseek server, up to 30 seconds.
     func waitForLogin() async throws {
         for _ in 0..<60 {
             try await Task.sleep(for: .milliseconds(500))
@@ -244,14 +244,14 @@ final class SlskdManager: @unchecked Sendable {
         return server["isLoggedIn"] as? Bool == true
     }
 
-    /// Dernier avertissement ou dernière erreur du log, sinon sa dernière ligne.
+    /// Last warning or last error of the log, otherwise its last line.
     func lastLogMessage() -> String? {
         guard let log = try? String(contentsOf: logURL, encoding: .utf8) else { return nil }
         let lines = log.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let problem = lines.last { line in ["WRN]", "ERR]", "FTL]"].contains { line.contains($0) } }
         guard let line = problem ?? lines.last else { return nil }
-        // Retire le préfixe « [20:15:24 ERR] ».
+        // Removes the "[20:15:24 ERR] " prefix.
         guard line.hasPrefix("["), let end = line.firstIndex(of: "]") else { return line }
         return line[line.index(after: end)...].trimmingCharacters(in: .whitespaces)
     }
@@ -266,11 +266,11 @@ enum SlskdInstallError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .releaseFetch: "Impossible de trouver la dernière version de slskd."
-        case .noAsset: "Pas de version macOS disponible."
-        case .downloadFailed: "Le téléchargement de slskd a échoué."
-        case .extractFailed: "Impossible d'extraire l'archive."
-        case .binaryNotFound: "Le binaire slskd est introuvable."
+        case .releaseFetch: L("The latest version of slskd could not be found.")
+        case .noAsset: L("No macOS version available.")
+        case .downloadFailed: L("slskd could not be downloaded.")
+        case .extractFailed: L("The archive could not be extracted.")
+        case .binaryNotFound: L("The slskd binary could not be found.")
         }
     }
 }
@@ -280,8 +280,8 @@ enum SlskdStartError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .exited(let detail): "slskd s'est arrêté au démarrage. \(detail ?? "")"
-        case .notLoggedIn(let detail): "Connexion à Soulseek impossible. \(detail ?? "")"
+        case .exited(let detail): L("slskd stopped during startup. \(detail ?? "")")
+        case .notLoggedIn(let detail): L("Could not connect to Soulseek. \(detail ?? "")")
         }
     }
 }

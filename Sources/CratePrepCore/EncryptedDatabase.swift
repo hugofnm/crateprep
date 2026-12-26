@@ -1,7 +1,7 @@
 import Foundation
 import SQLCipher
 
-/// Une base SQLite, chiffrée par rekordbox ou en clair (sans clé).
+/// A SQLite database, encrypted by rekordbox or in clear (without a key).
 final class EncryptedDatabase {
     enum Value {
         case text(String), int(Int), null
@@ -14,7 +14,7 @@ final class EncryptedDatabase {
     private var handle: OpaquePointer?
 
     init(_ url: URL, key: String?) throws {
-        // Sans SQLITE_OPEN_CREATE : une base absente ne doit pas être remplacée par une vide.
+        // Without SQLITE_OPEN_CREATE: a missing database must not be replaced with an empty one.
         guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
             let message = message
             sqlite3_close_v2(handle)
@@ -33,7 +33,7 @@ final class EncryptedDatabase {
         [SQLITE_BUSY, SQLITE_LOCKED].contains(sqlite3_errcode(handle) & 0xFF) ? .busy : .unreadable(message)
     }
 
-    /// Une valeur `NULL` est absente de la ligne.
+    /// A `NULL` value is absent from the row.
     func rows(_ sql: String, _ values: [Value] = []) throws -> [Row] {
         var prepared: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &prepared, nil) == SQLITE_OK, let statement = prepared else { throw failure() }

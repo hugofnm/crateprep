@@ -1,40 +1,40 @@
 import Accelerate
 import AVFoundation
 
-/// Ce qu'on sait d'un fichier rangé.
+/// What is known about a filed file.
 public struct FileReport: Codable, Hashable, Sendable {
-    /// Un autre fichier rendrait le contrôle caduc.
+    /// Another file would make the check obsolete.
     public var fileName: String
     public var isLossless: Bool
-    /// Signe d'un faux « sans perte ».
+    /// Sign of a fake lossless file.
     public var doubt: String?
     public var hasCover: Bool
     public var isDamaged: Bool
-    /// Secondes de silence au début et à la fin, `nil` avant leur mesure.
+    /// Seconds of silence at the start and at the end, `nil` before they are measured.
     public var leadingSilence: Double?
     public var trailingSilence: Double?
-    /// L'utilisateur s'en contente.
+    /// The user is fine with it.
     public var isAccepted = false
 
-    /// Un fondu de sortie finit souvent par quelques secondes presque muettes.
+    /// A fade-out often ends with a few almost silent seconds.
     public var hasLongSilence: Bool { (leadingSilence ?? 0) >= 3 || (trailingSilence ?? 0) >= 6 }
     public var hasProblem: Bool { !isAccepted && (isDamaged || doubt != nil || !hasCover || hasLongSilence) }
 
-    /// Le même constat, à la mesure près.
+    /// The same finding. The wording of `doubt` depends on the language of the app, so it is not compared.
     public func isSameFinding(as other: FileReport) -> Bool {
-        doubt == other.doubt && hasCover == other.hasCover && isDamaged == other.isDamaged && hasLongSilence == other.hasLongSilence
+        (doubt == nil) == (other.doubt == nil) && hasCover == other.hasCover && isDamaged == other.isDamaged && hasLongSilence == other.hasLongSilence
     }
 }
 
 public enum FileInspector {
-    /// `nil` si le fichier a disparu, par exemple avec la clé.
+    /// `nil` if the file has disappeared, for example along with the drive.
     public static func inspect(_ url: URL, fileName: String) async -> FileReport? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         let hasCover = await hasCover(url, handle)
         try? handle.close()
         var report = FileReport(fileName: fileName, isLossless: false, doubt: nil, hasCover: hasCover, isDamaged: false)
         do {
-            // Un WAV coupé se lit sans erreur : seule la taille annoncée le trahit.
+            // A truncated WAV reads without errors: only the announced size gives it away.
             if isTruncatedWAV(url) { throw TagError.incomplete }
             report.isLossless = try decode(url)
             if report.isLossless { report.doubt = SpectrumCheck.fakeLossless(url) }
@@ -46,7 +46,7 @@ public enum FileInspector {
         return report
     }
 
-    /// Lit le fichier et dit s'il est sans perte. Un format compressé est décodé en entier ; ailleurs, la fin suffit.
+    /// Reads the file and tells whether it is lossless. A compressed format is decoded in full; otherwise, the end is enough.
     private static func decode(_ url: URL) throws -> Bool {
         try AudioScanner.verifyPlayable(url)
         let file = try AVAudioFile(forReading: url), id = file.fileFormat.streamDescription.pointee.mFormatID
@@ -59,10 +59,10 @@ public enum FileInspector {
         return id == kAudioFormatFLAC || id == kAudioFormatAppleLossless
     }
 
-    /// Durée sous -60 dB au début et à la fin du fichier.
+    /// Duration below -60 dB at the start and at the end of the file.
     static func silences(_ url: URL) throws -> (leading: Double, trailing: Double) {
         let file = try AVAudioFile(forReading: url), rate = file.processingFormat.sampleRate, limit: Float = 0.001
-        // Un dixième de seconde suffit comme précision.
+        // A tenth of a second is precise enough.
         let step = AVAudioFrameCount(rate / 10)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: step) else { throw TagError.incomplete }
         func isSilent() -> Bool {
@@ -79,7 +79,7 @@ public enum FileInspector {
             leading = file.framePosition
         }
         if leading >= file.length { return (Double(leading) / rate, 0) }
-        // Par blocs de deux secondes lus à l'endroit : reculer dans un MP3 coûte cher.
+        // In two-second blocks read forward: going backwards in an MP3 is expensive.
         var end = file.length, trailing: AVAudioFramePosition = 0
         let block = AVAudioFramePosition(rate * 2)
         while end > leading {
@@ -122,7 +122,7 @@ public enum FileInspector {
 
     private static func hasCover(_ url: URL, _ handle: FileHandle) async -> Bool { await picture(url, handle) != nil }
 
-    /// La partie du fichier qui contient la jaquette : l'image y est précédée de quelques champs, sauf en M4A.
+    /// The part of the file that contains the cover: the image is preceded by a few fields there, except in M4A.
     static func picture(_ url: URL, _ handle: FileHandle) async -> Data? {
         func read(_ offset: Int, _ count: Int) -> [UInt8] {
             guard (try? handle.seek(toOffset: UInt64(offset))) != nil else { return [] }

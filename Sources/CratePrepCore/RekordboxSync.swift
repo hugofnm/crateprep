@@ -1,12 +1,12 @@
 import Foundation
 
-/// Lien entre le dossier d'une playlist et une playlist rekordbox de la même clé.
+/// Link between the folder of a playlist and a rekordbox playlist on the same drive.
 public struct RekordboxLink: Codable, Hashable, Sendable {
-    /// Dossiers rekordbox qui contiennent la playlist, puis son nom.
+    /// rekordbox folders that contain the playlist, then its name.
     public var playlist: [String]
-    /// Clé de la dernière synchronisation.
+    /// Drive of the last sync.
     public var volume: String?
-    /// Fichiers déjà synchronisés, depuis la racine de la clé. Un morceau retiré à la main de la playlist n'y est donc pas remis.
+    /// Files already synced, from the root of the drive. A track removed from the playlist by hand is therefore not put back.
     public var synced: Set<String> = []
     public var lastSync: Date?
 
@@ -15,45 +15,45 @@ public struct RekordboxLink: Codable, Hashable, Sendable {
     public var name: String { playlist.joined(separator: " › ") }
 }
 
-/// Un fichier audio du dossier lié.
+/// An audio file of the linked folder.
 public struct RekordboxFile: Hashable, Sendable {
     public var url: URL
-    /// Chemin depuis la racine de la clé, tel que rekordbox l'enregistre.
+    /// Path from the root of the drive, as rekordbox records it.
     public var path: String
     public var size: Int
     public var modified: Date
-    /// Informations connues de l'app, plus complètes que celles lues dans le fichier.
+    /// Details known to the app, more complete than those read from the file.
     public var track: Track?
 }
 
 public struct RekordboxResult: Equatable, Sendable {
     public var added = 0
     public var removed = 0
-    /// Disparitions trop nombreuses pour être retirées sans accord.
+    /// Too many disappearances to be removed without consent.
     public var withheld = 0
     public var synced: Set<String> = []
-    /// Morceaux complétés par une jaquette ou une analyse.
+    /// Tracks completed with a cover or an analysis.
     public var completed = 0
 }
 
 public enum RekordboxSync {
-    /// Ce qu'il faut changer dans une bibliothèque pour que la playlist suive le dossier.
+    /// What must change in a library for the playlist to follow the folder.
     private struct Plan {
         var additions: [(file: RekordboxFile, id: Int?)] = []
-        /// Fichiers remplacés sous le même nom. Un morceau exporté par rekordbox garde sa fiche et son analyse.
+        /// Files replaced under the same name. A track exported by rekordbox keeps its record and its analysis.
         var updates: [(file: RekordboxFile, id: Int)] = []
         var removals: Set<Int> = []
         var removedPaths: Set<String> = []
         var synced: Set<String> = []
-        /// Morceaux de la playlist venant du dossier lié.
+        /// Tracks of the playlist that come from the linked folder.
         var linkedCount = 0
 
         var isEmpty: Bool { additions.isEmpty && updates.isEmpty && removals.isEmpty }
-        /// Trop de disparitions d'un coup : plutôt un accident qu'un tri.
+        /// Too many disappearances at once: more likely an accident than a clean-up.
         var isSuspicious: Bool { removals.count > 5 && removals.count * 2 > linkedCount }
     }
 
-    // MARK: - Emplacements
+    // MARK: - Locations
 
     private static func folder(on volume: URL) -> URL { volume.appendingPathComponent("PIONEER/rekordbox") }
     private static func deviceURL(on volume: URL) -> URL { folder(on: volume).appendingPathComponent("export.pdb") }
@@ -62,7 +62,7 @@ public enum RekordboxSync {
 
     public static func isExported(on volume: URL) -> Bool { exists(deviceURL(on: volume)) || exists(oneURL(on: volume)) }
 
-    /// Dates des deux bibliothèques : elles changent quand rekordbox ou une platine y écrit.
+    /// Dates of the two libraries: they change when rekordbox or a player writes to them.
     public static func lastChange(on volume: URL) -> [Date?] {
         [deviceURL(on: volume), oneURL(on: volume), URL(fileURLWithPath: oneURL(on: volume).path + "-wal")].map {
             try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date
@@ -82,22 +82,22 @@ public enum RekordboxSync {
         return exists(url) ? try OneLibrary(url) : nil
     }
 
-    /// Les playlists de la clé que l'on peut lier.
+    /// The playlists of the drive that can be linked.
     public static func playlists(on volume: URL) throws -> [[String]] {
         guard let library = try openDevice(on: volume) as KeyLibrary? ?? openOne(on: volume) else { throw RekordboxError.notExported }
         return try library.playlists().map(\.path)
     }
 
-    // MARK: - Fichiers
+    // MARK: - Files
 
-    /// rekordbox enregistre les accents sous leur forme composée.
+    /// rekordbox records accents in their composed form.
     static func path(of url: URL, on volume: URL) -> String? {
         let root = volume.standardizedFileURL.path, path = url.standardizedFileURL.path
         guard path.hasPrefix(root + "/") else { return nil }
         return String(path.dropFirst(root.count)).precomposedStringWithCanonicalMapping
     }
 
-    /// Les fichiers du dossier, ceux de `order` d'abord. `nil` si le dossier est illisible : une clé muette n'est pas une clé vide.
+    /// The files of the folder, those of `order` first. `nil` if the folder is unreadable: a silent drive is not an empty drive.
     public static func files(in folder: URL, on volume: URL, order: [(name: String, track: Track)] = []) -> [RekordboxFile]? {
         guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil else { return nil }
         var ranks: [String: (rank: Int, track: Track)] = [:]
@@ -113,7 +113,7 @@ public enum RekordboxSync {
         return found.sorted { (ranks[$0.path]?.rank ?? .max, $0.path) < (ranks[$1.path]?.rank ?? .max, $1.path) }
     }
 
-    /// Écarte les nouveaux fichiers illisibles ou en cours de copie, et lit le titre et l'artiste de ceux que l'app ne connaît pas.
+    /// Leaves out new files that are unreadable or being copied, and reads the title and artist of those the app does not know.
     public static func prepare(_ files: [RekordboxFile], for link: RekordboxLink, settling delay: TimeInterval = 10) async
         -> (ready: [RekordboxFile], unreadable: [String], isSettling: Bool) {
         var ready: [RekordboxFile] = [], unreadable: [String] = [], isSettling = false
@@ -147,9 +147,9 @@ public enum RekordboxSync {
     private static func plan(_ library: KeyLibrary, link: RekordboxLink, folder: URL, on volume: URL, files: [RekordboxFile]) throws -> Plan {
         let entries = try library.entries(of: playlist(link, in: library)), listed = Set(entries), tracks = try library.tracks()
         let known = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        // FAT32 et exFAT ne distinguent pas les majuscules.
+        // FAT32 and exFAT are case-insensitive.
         let ids = Dictionary(tracks.map { ($0.path.lowercased(), $0.id) }, uniquingKeysWith: { first, second in listed.contains(first) ? first : second })
-        // Une playlist entièrement vide a été refaite, pas triée morceau par morceau.
+        // An entirely empty playlist was rebuilt, not cleaned up track by track.
         let synced = entries.isEmpty ? [] : link.synced
         var plan = Plan(), present: Set<Int> = []
         for file in files {
@@ -159,7 +159,7 @@ public enum RekordboxSync {
                 present.insert(id)
                 if track.size != file.size, track.isOurs { plan.updates.append((file, id)) }
             }
-            // Dans la playlist, ou retiré de celle-ci dans rekordbox.
+            // In the playlist, or removed from it in rekordbox.
             if id.map(listed.contains) == true || synced.contains(file.path) { continue }
             plan.additions.append((file, id))
         }
@@ -169,7 +169,7 @@ public enum RekordboxSync {
             let isInside = path.lowercased().hasPrefix(root.lowercased())
             guard isInside || synced.contains(path) else { continue }
             plan.linkedCount += 1
-            // Un fichier présent mais écarté à la lecture (vide, en cours de copie) n'a pas disparu.
+            // A file that is present but left out when read (empty, being copied) has not disappeared.
             if present.contains(id) || (isInside && exists(volume.appendingPathComponent(path))) { continue }
             plan.removals.insert(id)
             plan.removedPaths.insert(path)
@@ -177,13 +177,13 @@ public enum RekordboxSync {
         return plan
     }
 
-    /// Lecture seule, donc possible quand rekordbox est ouvert. `false` au moindre doute.
+    /// Read-only, so possible when rekordbox is open. `false` at the slightest doubt.
     public static func isUpToDate(_ link: RekordboxLink, folder: URL, on volume: URL, id volumeID: String, files: [RekordboxFile]) -> Bool {
         guard link.volume == volumeID, let library = try? openDevice(on: volume) else { return false }
         return (try? plan(library, link: link, folder: folder, on: volume, files: files))?.isEmpty == true
     }
 
-    /// Fichiers du dossier déjà synchronisés que rekordbox a sortis de la playlist : ils n'y reviennent pas sans accord. Lecture seule.
+    /// Files of the folder already synced that rekordbox took out of the playlist: they do not come back without consent. Read-only.
     public static func withdrawn(_ link: RekordboxLink, on volume: URL, id volumeID: String, files: [RekordboxFile]) -> Set<String> {
         guard link.volume == volumeID, let library = try? openDevice(on: volume) as KeyLibrary? ?? openOne(on: volume),
               let entries = try? library.entries(of: playlist(link, in: library)), !entries.isEmpty, let tracks = try? library.tracks() else { return [] }
@@ -191,9 +191,9 @@ public enum RekordboxSync {
         return Set(files.map(\.path).filter { link.synced.contains($0) && !paths.contains($0.lowercased()) })
     }
 
-    // MARK: - Jaquettes et analyses
+    // MARK: - Covers and analyses
 
-    /// Morceaux de la playlist ajoutés par l'app qui attendent encore une jaquette ou une analyse.
+    /// Tracks of the playlist added by the app that still await a cover or an analysis.
     private static func incomplete(_ library: KeyLibrary, link: RekordboxLink) throws -> [KeyTrack] {
         let listed = Set(try library.entries(of: playlist(link, in: library)))
         return try library.tracks().filter { listed.contains($0.id) && $0.isOurs && (!$0.isAnalysed || !$0.hasArtwork) }
@@ -206,13 +206,13 @@ public enum RekordboxSync {
         }
     }
 
-    /// Nombre de morceaux ajoutés par l'app qui n'ont pas encore été analysés.
+    /// Number of tracks added by the app that have not been analysed yet.
     public static func unanalysed(_ link: RekordboxLink, on volume: URL) -> Int {
         guard let library = try? openDevice(on: volume) as KeyLibrary? ?? openOne(on: volume) else { return 0 }
         return (try? incomplete(library, link: link).filter { !$0.isAnalysed }.count) ?? 0
     }
 
-    /// Fichiers que ni la clé ni la collection du Mac n'ont encore analysés. Lecture seule, donc possible quand rekordbox est ouvert.
+    /// Files that neither the drive nor the Mac's collection has analysed yet. Read-only, so possible when rekordbox is open.
     public static func waitingForAnalysis(_ files: [RekordboxFile], on volume: URL, collection: URL? = MacCollection.defaultURL) throws -> AnalysisNeeds {
         guard let library = try openDevice(on: volume) as KeyLibrary? ?? openOne(on: volume) else { throw RekordboxError.notExported }
         let done = Set(try library.tracks().filter(\.isAnalysed).map { "\($0.size) \($0.path.lowercased())" })
@@ -227,7 +227,7 @@ public enum RekordboxSync {
         return needs
     }
 
-    /// Prépare ce qui manque aux morceaux ajoutés par l'app : la jaquette du fichier, et l'analyse de la collection du Mac si elle existe.
+    /// Prepares what is missing from the tracks added by the app: the cover of the file, and the analysis from the Mac's collection if it exists.
     public static func details(for files: [RekordboxFile], link: RekordboxLink, on volume: URL, collection: URL? = MacCollection.defaultURL) async -> [String: KeyDetails] {
         guard let library = try? openDevice(on: volume) as KeyLibrary? ?? openOne(on: volume), let tracks = try? library.tracks() else { return [:] }
         let known = Dictionary(tracks.map { ($0.path.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
@@ -252,7 +252,7 @@ public enum RekordboxSync {
         } catch { throw RekordboxError.unreadable(error.localizedDescription) }
     }
 
-    /// Deux tailles par image, vingt images par dossier, comme rekordbox.
+    /// Two sizes per image, twenty images per folder, like rekordbox.
     private static func write(_ cover: KeyDetails.Cover, id: Int, on volume: URL) throws -> String {
         let base = String(format: "/PIONEER/Artwork/%05d/a%d", (id - 1) / 20 + 1, id)
         try store(Data(cover.small), at: base + ".jpg", on: volume)
@@ -261,33 +261,33 @@ public enum RekordboxSync {
     }
 
     private static func write(_ analysis: MacAnalysis, for path: String, on volume: URL) throws -> KeyAnalysis {
-        // Le dossier dépend du chemin du morceau, sans jamais reprendre celui d'un autre.
+        // The folder depends on the path of the track, without ever reusing that of another one.
         var hash = path.lowercased().utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }, folder = ""
         repeat {
             folder = String(format: "/PIONEER/USBANLZ/P%03X/%08X", hash >> 20, hash)
             hash &+= 1
         } while exists(volume.appendingPathComponent(folder))
         for file in analysis.files {
-            guard let data = (try? Data(contentsOf: file)).flatMap({ MacAnalysis.relocated([UInt8]($0), to: path) }) else { throw RekordboxError.unreadable("analyse incomplète") }
+            guard let data = (try? Data(contentsOf: file)).flatMap({ MacAnalysis.relocated([UInt8]($0), to: path) }) else { throw RekordboxError.unreadable(L("incomplete analysis")) }
             try store(Data(data), at: "\(folder)/ANLZ0000.\(file.pathExtension.uppercased())", on: volume)
         }
         return KeyAnalysis(path: "\(folder)/ANLZ0000.DAT", tempo: analysis.tempo, key: analysis.key, date: analysis.date)
     }
 
-    // MARK: - Écriture
+    // MARK: - Writing
 
-    /// Écrit les changements dans les deux bibliothèques de la clé, après en avoir fait une copie. `isRunning` dit si rekordbox est ouvert.
+    /// Writes the changes to both libraries of the drive, after making a copy of them. `isRunning` tells whether rekordbox is open.
     public static func apply(_ link: RekordboxLink, folder: URL, on volume: URL, id volumeID: String, files: [RekordboxFile], details: [String: KeyDetails] = [:], backups: URL,
                              allowsManyRemovals: Bool = false, isRunning: () -> Bool = { false }) throws -> RekordboxResult {
         guard !isRunning() else { throw RekordboxError.isRunning }
         var link = link
-        // Une autre clé, ou la même après formatage : ce qui a été fait sur l'ancienne ne compte pas.
+        // Another drive, or the same one after formatting: what was done on the old one does not count.
         if link.volume != volumeID { link.synced = [] }
         let one = try openOne(on: volume)
         try one?.begin()
         var isDone = false
         defer { if !isDone { one?.rollback() } }
-        // Lue après la réservation de l'autre, pour que les deux soient du même instant.
+        // Read after reserving the other one, so that both are from the same instant.
         let device = try openDevice(on: volume)
         let libraries = [one as KeyLibrary?, device].compactMap { $0 }
         guard !libraries.isEmpty else { throw RekordboxError.notExported }
@@ -298,7 +298,7 @@ public enum RekordboxSync {
         if !allowsManyRemovals, plans.contains(where: \.isSuspicious) {
             result.withheld = plans.map(\.removals.count).max() ?? 0
             for index in plans.indices {
-                // Gardés dans le lien, pour être encore proposés au retrait.
+                // Kept in the link, to be offered for removal again.
                 result.synced.formUnion(plans[index].removedPaths)
                 plans[index].removals = []
             }
@@ -307,7 +307,7 @@ public enum RekordboxSync {
         guard plans.contains(where: { !$0.isEmpty }) || missing.contains(where: { !$0.isEmpty }) else { return result }
         try backUp(volume, to: backups, keeping: 10)
 
-        // Un nouveau morceau reçoit le même identifiant dans les deux bibliothèques.
+        // A new track gets the same identifier in both libraries.
         let known = try libraries.map { try $0.tracks() }
         var next = (known.joined().map(\.id).max() ?? 0) + 1, created: [String: KeyNewTrack] = [:], unreadable: Set<String> = []
         var nextArtwork = (try libraries.map { try $0.lastArtwork() }.max() ?? 0) + 1, stored: [String: (artwork: (id: Int, path: String)?, analysis: KeyAnalysis?)] = [:]
@@ -322,7 +322,7 @@ public enum RekordboxSync {
                 }
                 if created[file.path] == nil {
                     guard let track = newTrack(file, id: next, masterID: masterIDs[file.path] ?? 0) else {
-                        // Devenu illisible entre-temps : il attendra la prochaine fois.
+                        // Became unreadable in the meantime: it will wait for the next time.
                         unreadable.insert(file.path)
                         continue
                     }
@@ -335,7 +335,7 @@ public enum RekordboxSync {
             }
             for (file, id) in plan.updates {
                 if let sound = Sound(file.url) { try library.update(track: id, size: file.size, sound: sound) }
-                // L'ancienne analyse ne correspond plus au son.
+                // The old analysis no longer matches the sound.
                 if known[index].contains(where: { $0.id == id && $0.isAnalysed }) { try library.setAnalysis(.none, of: id) }
             }
             let expected = try library.entries(of: playlist).filter { !plan.removals.contains($0) } + appended
@@ -353,7 +353,7 @@ public enum RekordboxSync {
                 if !track.isAnalysed, let analysis = stored[track.path]?.analysis { try library.setAnalysis(analysis, of: track.id) }
             }
             result.completed = max(result.completed, missing[index].count)
-            // Le fichier n'existe plus : le morceau quitte aussi la clé, sauf si rekordbox l'a analysé ou s'il sert ailleurs.
+            // The file no longer exists: the track leaves the drive too, unless rekordbox analysed it or it is used elsewhere.
             for track in known[index] where plan.removals.contains(track.id) && (track.isOurs || !track.isAnalysed) && !exists(volume.appendingPathComponent(track.path)) {
                 if try !library.isUsed(track.id) { try library.delete(track: track.id) }
             }
@@ -364,13 +364,13 @@ public enum RekordboxSync {
         result.synced.subtract(unreadable)
 
         let output = device.flatMap { $0.isChanged ? $0.finished() : nil }
-        // Relu comme le ferait une platine, avant de remplacer quoi que ce soit.
+        // Read back as a player would, before replacing anything.
         if let output, let device {
             let check = try DeviceLibrary(output), id = try playlist(link, in: check)
             guard try check.entries(of: id) == device.entries(of: id), Set(try check.entries(of: id)).isSubset(of: try check.tracks().map(\.id)) else { throw RekordboxError.damaged }
         }
         guard !isRunning() else { throw RekordboxError.isRunning }
-        // Si la seconde écriture échoue, la synchronisation suivante complète ce qui manque.
+        // If the second write fails, the next sync completes what is missing.
         try one?.commit()
         isDone = true
         if let output { try replace(deviceURL(on: volume), with: output) }
@@ -396,7 +396,7 @@ public enum RekordboxSync {
                            dateCreated: created.map(day.string) ?? today, dateAdded: today)
     }
 
-    /// Écrit à côté puis échange les fichiers : une coupure laisse l'ancien ou le nouveau, jamais la moitié.
+    /// Writes next to the files then swaps them: an interruption leaves the old or the new one, never half of it.
     private static func replace(_ url: URL, with bytes: [UInt8]) throws {
         let temporary = url.appendingPathExtension("tmp")
         do {
@@ -415,7 +415,7 @@ public enum RekordboxSync {
         let manager = FileManager.default, formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
-        let copy = folder.appendingPathComponent("copie-\(formatter.string(from: Date()))")
+        let copy = folder.appendingPathComponent("copy-\(formatter.string(from: Date()))")
         do {
             try manager.createDirectory(at: copy, withIntermediateDirectories: true)
             for url in [deviceURL(on: volume), oneURL(on: volume)] where exists(url) {
@@ -427,7 +427,8 @@ public enum RekordboxSync {
             try? manager.removeItem(at: copy)
             throw RekordboxError.backupFailed
         }
-        let old = ((try? manager.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("copie-") }.sorted().dropLast(count)
+        // Older versions named them "copie-", which sorts before "copy-": they are still the first to go.
+        let old = ((try? manager.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("copy-") || $0.hasPrefix("copie-") }.sorted().dropLast(count)
         for name in old { try? manager.removeItem(at: folder.appendingPathComponent(name)) }
     }
 }
