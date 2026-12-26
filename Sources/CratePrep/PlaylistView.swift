@@ -148,6 +148,7 @@ struct PlaylistView: View {
                 Spacer()
                 if model.isScanning { ProgressView().controlSize(.small).help("Recherche des fichiers…") }
             }
+            if !isOffline { RekordboxBar(playlist: playlist) }
             if isOffline, !model.deniedIDs.contains(playlist.id), let destination = playlist.destination {
                 HStack {
                     Label("Hors ligne : « \(destination.volumeName) » n'est pas branchée. Tu peux chercher et télécharger, tout sera rangé à son retour.",

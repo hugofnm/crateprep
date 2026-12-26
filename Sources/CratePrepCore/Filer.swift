@@ -49,7 +49,7 @@ public actor Filer {
         defer { try? manager.removeItem(at: input) }
         try Data(original).write(to: input)
         try AudioScanner.verifyPlayable(input)
-        let target = AudioConverter.target(for: found, preferences: rules.formats)
+        let target = AudioConverter.target(for: found, isALAC: try AudioConverter.isALAC(input), preferences: rules.formats)
         if try target != nil || AudioConverter.exceeds(input, rules.lossless) {
             let converted = try AudioConverter.convert(input, to: target ?? found, rules: rules)
             defer { try? manager.removeItem(at: converted) }

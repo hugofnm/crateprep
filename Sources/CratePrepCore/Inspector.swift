@@ -120,38 +120,45 @@ public enum FileInspector {
         }
     }
 
-    private static func hasCover(_ url: URL, _ handle: FileHandle) async -> Bool {
+    private static func hasCover(_ url: URL, _ handle: FileHandle) async -> Bool { await picture(url, handle) != nil }
+
+    /// La partie du fichier qui contient la jaquette : l'image y est précédée de quelques champs, sauf en M4A.
+    static func picture(_ url: URL, _ handle: FileHandle) async -> Data? {
         func read(_ offset: Int, _ count: Int) -> [UInt8] {
             guard (try? handle.seek(toOffset: UInt64(offset))) != nil else { return [] }
             return (try? handle.read(upToCount: count)).flatMap { $0 }.map(Array.init) ?? []
         }
-        func containsPicture(_ tag: [UInt8]) -> Bool { Data(tag).range(of: Data("APIC".utf8)) != nil }
+        func picture(in tag: [UInt8]) -> Data? {
+            let tag = Data(tag)
+            return tag.range(of: Data("APIC".utf8)).map { tag[$0.lowerBound...] }
+        }
         let start = read(0, 12)
-        guard start.count == 12 else { return false }
+        guard start.count == 12 else { return nil }
         switch AudioFormat.detect(start + read(12, 4096)) {
         case .aiff, .wav:
             let isLittle = start[0] == 0x52
             var offset = 12
             while true {
                 let header = read(offset, 8)
-                guard header.count == 8 else { return false }
+                guard header.count == 8 else { return nil }
                 let size = isLittle ? header.le32(4) : header.be32(4)
-                if header.code(0).uppercased() == "ID3 " { return containsPicture(read(offset + 8, size)) }
+                if header.code(0).uppercased() == "ID3 " { return picture(in: read(offset + 8, size)) }
                 offset += 8 + size + size % 2
             }
         case .flac:
             var offset = ID3.leadingTagLength(start) + 4
             while true {
                 let header = read(offset, 4)
-                guard header.count == 4 else { return false }
-                if header[0] & 0x7F == 6 { return true }
-                if header[0] & 0x80 != 0 { return false }
+                guard header.count == 4 else { return nil }
+                if header[0] & 0x7F == 6 { return Data(read(offset + 4, header.be24(1))) }
+                if header[0] & 0x80 != 0 { return nil }
                 offset += 4 + header.be24(1)
             }
-        case .mp3: return containsPicture(read(0, ID3.leadingTagLength(start)))
+        case .mp3: return picture(in: read(0, ID3.leadingTagLength(start)))
         case .m4a, nil:
             let items = (try? await AVURLAsset(url: url).load(.commonMetadata)) ?? []
-            return items.contains { $0.commonKey == .commonKeyArtwork }
+            guard let item = items.first(where: { $0.commonKey == .commonKeyArtwork }) else { return nil }
+            return (try? await item.load(.dataValue)) ?? Data()
         }
     }
 }

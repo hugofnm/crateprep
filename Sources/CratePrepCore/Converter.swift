@@ -75,10 +75,17 @@ public enum AudioConverter {
     private static let afconvert = URL(fileURLWithPath: "/usr/bin/afconvert")
 
     /// Format vers lequel convertir, ou `nil` s'il faut garder le fichier tel quel.
-    static func target(for format: AudioFormat, preferences: [AudioPreference]) -> AudioFormat? {
+    /// - `isALAC` : un M4A sans perte, à ne jamais réduire en MP3.
+    static func target(for format: AudioFormat, isALAC: Bool = false, preferences: [AudioPreference]) -> AudioFormat? {
         let current = AudioPreference(format)
         guard !preferences.contains(current) else { return nil }
+        if isALAC { return preferences.first { [.aiff, .wav, .flac].contains($0) }?.format }
         return preferences.first { $0.substitutes.contains(current) }?.format
+    }
+
+    static func isALAC(_ source: URL) throws -> Bool {
+        // Pas de `streamDescription` ici : son pointeur ne survit pas au fichier, libéré aussitôt.
+        try AVAudioFile(forReading: source).fileFormat.settings[AVFormatIDKey] as? UInt32 == kAudioFormatAppleLossless
     }
 
     /// Un fichier sans perte plus lourd que la qualité choisie.

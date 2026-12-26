@@ -1,3 +1,4 @@
+import AVFoundation
 import CratePrepCore
 import Foundation
 import Observation
@@ -43,11 +44,18 @@ struct DownloadItem: Identifiable {
     var sender: String?
     /// Le fichier obtenu est une version longue.
     var gotExtended = false
+    /// Le fichier obtenu est un faux « sans perte ».
+    var gotFake = false
+    /// Tailles des fichiers déjà refusés pour ce morceau.
+    var refused: Set<Int64> = []
+    /// Fichiers incertains, proposés à l'utilisateur si aucune recherche ne donne mieux.
+    var doubtful: [SlskdPicker.Scored] = []
 
     /// Recherches à essayer dans l'ordre.
-    var queries: [(text: String, extended: Bool)] {
-        let long = wantsExtended ? SoulseekQuery.extended(for: track).map { [($0, true)] } ?? [] : []
-        return long + SoulseekQuery.variants(for: track).map { ($0, false) }
+    var queries: [(text: String, extended: Bool, broad: Bool)] {
+        let long = wantsExtended ? SoulseekQuery.extended(for: track).map { [($0, true, false)] } ?? [] : []
+        return long + SoulseekQuery.variants(for: track).map { ($0, false, false) }
+            + SoulseekQuery.fallbacks(for: track).map { ($0, false, true) }
     }
 
     /// Le fichier en cours est une version longue.
@@ -73,6 +81,7 @@ struct DownloadItem: Identifiable {
     /// Le même morceau, à reprendre depuis le début.
     var restarted: DownloadItem {
         var item = DownloadItem(id: id, track: track, wantsExtended: wantsExtended)
+        item.refused = refused
         if isChosen {
             item.isChosen = true
             item.sources = sources
@@ -131,6 +140,7 @@ final class DownloadCenter {
         var chosen: SlskdPicker.Scored?
         var failure: String?
         var wantsExtended: Bool?
+        var refused: Set<Int64>?
     }
 
     /// Reprend la file de la dernière fois, sans les morceaux qui ne manquent plus.
@@ -139,6 +149,7 @@ final class DownloadCenter {
         savedQueue = queue
         for saved in queue where isWanted(saved.id) && self[saved.id] == nil {
             var item = DownloadItem(id: saved.id, track: saved.track, wantsExtended: saved.wantsExtended == true)
+            item.refused = saved.refused ?? []
             if let chosen = saved.chosen {
                 item.isChosen = true
                 item.sources = [chosen]
@@ -154,7 +165,7 @@ final class DownloadCenter {
     private func saveQueue() {
         let queue = items.filter { $0.phase != .done }.map {
             QueuedDownload(id: $0.id, track: $0.track, chosen: $0.isChosen ? $0.current : nil, failure: $0.failure,
-                           wantsExtended: $0.wantsExtended ? true : nil)
+                           wantsExtended: $0.wantsExtended ? true : nil, refused: $0.refused.isEmpty ? nil : $0.refused)
         }
         guard queue != savedQueue else { return }
         savedQueue = queue
@@ -170,7 +181,9 @@ final class DownloadCenter {
             guard existing.isFinished else { return }
             items.removeAll { $0.id == entry.id }
         }
-        items.append(DownloadItem(id: entry.id, track: entry.track, wantsExtended: extended))
+        var item = DownloadItem(id: entry.id, track: entry.track, wantsExtended: extended)
+        item.refused = entry.refusedSizes ?? []
+        items.append(item)
         saveQueue()
         startLoop()
     }
@@ -321,7 +334,7 @@ final class DownloadCenter {
 
     private func search(_ item: DownloadItem) async {
         let queries = item.queries
-        let (query, extended) = queries[min(item.query, queries.count - 1)]
+        let (query, extended, broad) = queries[min(item.query, queries.count - 1)]
         log.info("Recherche « \(query) »")
         do {
             let id = try await client.search(query, connection: connection)
@@ -338,18 +351,23 @@ final class DownloadCenter {
             results = responses.reduce(0) { $0 + ($1.files?.count ?? 0) }
             let preferences = settings
             let ranked = await Task.detached(priority: .userInitiated) {
-                SlskdPicker.ranked(from: responses, track: item.track, preferences: preferences, extended: extended)
+                SlskdPicker.ranked(from: responses, track: item.track, preferences: preferences, extended: extended, broad: broad, refused: item.refused)
             }.value
             guard isCurrent(item) else { return }
-            let sources = Array(ranked.prefix(settings.maxSources))
+            let sources = Array(ranked.filter { $0.doubt == nil }.prefix(settings.maxSources))
+            let doubtful = item.doubtful + ranked.filter { $0.doubt != nil }
             if !sources.isEmpty {
                 log.info("\(item.name) : \(results) fichiers chez \(responses.count) utilisateurs, \(sources.count) retenus")
                 update(item.id) { $0.sources = sources; $0.phase = .found }
             } else if item.query + 1 < queries.count {
-                log.info("\(item.name) : rien d'utilisable parmi \(results) fichiers, \(extended ? "pas de version longue" : "nouvel essai avec un titre simplifié")")
-                update(item.id) { $0.query += 1; $0.phase = .queued }
+                log.info("\(item.name) : rien d'utilisable parmi \(results) fichiers, \(extended ? "pas de version longue" : "nouvel essai avec « \(queries[item.query + 1].text) »")")
+                update(item.id) { $0.query += 1; $0.phase = .queued; $0.doubtful = doubtful }
+            } else if !doubtful.isEmpty {
+                let proposals = Array(SlskdPicker.best(doubtful).prefix(settings.maxSources))
+                log.info("\(item.name) : rien de sûr, le fichier le plus proche sera à vérifier (\(proposals[0].doubt ?? ""))")
+                update(item.id) { $0.sources = proposals; $0.phase = .found }
             } else {
-                fail(item, results == 0 ? "Aucun résultat" : "\(results) fichiers trouvés, aucun ne convient (version, format, débit ou durée)")
+                fail(item, results == 0 ? "Aucun résultat" : "\(results) fichiers trouvés, aucun ne convient (version, format, débit, durée ou artiste)")
             }
         } catch {
             guard isCurrent(item) else { return }
@@ -427,17 +445,33 @@ final class DownloadCenter {
         // Le transfert n'est plus suivi pendant le contrôle.
         update(item.id) { $0.isRequesting = true; $0.transfer = transfer }
         log.info("Terminé : \(file.lastPathComponent) (\(item.size.formatted(.byteCount(style: .file))))")
-        guard settings.rejectsFakes else { return deliver(item, file, doubt: nil, extended: item.isExtendedSource) }
+        let checksFakes = settings.rejectsFakes
+        guard checksFakes || item.current?.doubt != nil else { return deliver(item, file, doubt: nil, extended: item.isExtendedSource) }
         Task {
             // Le dossier des téléchargements terminés est rangé automatiquement : le fichier en sort le temps du contrôle.
             let folder = settings.doubtfulFolder.appendingPathComponent(UUID().uuidString), manager = FileManager.default
             let aside = folder.appendingPathComponent(file.lastPathComponent)
             guard (try? manager.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
                   (try? manager.moveItem(at: file, to: aside)) != nil else { return deliver(item, file, doubt: nil, extended: item.isExtendedSource) }
-            let doubt = await Task.detached(priority: .utility) { SpectrumCheck.fakeLossless(aside) }.value
+            let (doubt, length) = await Task.detached(priority: .utility) {
+                (checksFakes ? SpectrumCheck.fakeLossless(aside) : nil, Self.length(of: aside))
+            }.value
             guard let current = self[item.id], current.run == item.run else {
                 try? manager.removeItem(at: folder)
                 return
+            }
+            var question = current.current?.doubt
+            if question == "Durée inconnue", length != nil, current.track.duration != nil {
+                // Le fichier est là : sa vraie durée lève le doute, ou le précise.
+                question = SlskdPicker.lengthDoubt(length, for: current.track)
+                if let length, let wanted = current.track.duration, abs(length - wanted) > 30 {
+                    try? manager.removeItem(at: folder)
+                    return nextSource(current, reason: question ?? "durée différente")
+                }
+            }
+            if doubt == nil, let question {
+                if let fallback = current.fallback { try? manager.removeItem(at: fallback.file.deletingLastPathComponent()) }
+                return deliver(current, aside, doubt: question, extended: current.isExtendedSource)
             }
             guard let doubt else {
                 if let fallback = current.fallback { try? manager.removeItem(at: fallback.file.deletingLastPathComponent()) }
@@ -447,8 +481,8 @@ final class DownloadCenter {
                 try? manager.removeItem(at: folder)
                 return deliver(current, file, doubt: nil, extended: current.isExtendedSource)
             }
-            let reason = "faux sans perte probable, \(doubt)"
-            if current.isChosen { return deliver(current, aside, doubt: reason, extended: current.isExtendedSource) }
+            let reason = "faux sans perte probable, \(doubt)" + (question.map { ". \($0)" } ?? "")
+            if current.isChosen { return deliver(current, aside, doubt: reason, extended: current.isExtendedSource, isFake: true) }
             // Le premier trouvé suffit comme solution de secours.
             if current.fallback == nil {
                 update(item.id) { $0.fallback = .init(file: aside, isExtended: current.isExtendedSource, username: current.current?.username, doubt: reason) }
@@ -459,9 +493,9 @@ final class DownloadCenter {
         }
     }
 
-    private func deliver(_ item: DownloadItem, _ file: URL, doubt: String?, extended: Bool, sender: String? = nil) {
+    private func deliver(_ item: DownloadItem, _ file: URL, doubt: String?, extended: Bool, sender: String? = nil, isFake: Bool = false) {
         guard isCurrent(item) else { return }
-        update(item.id) { $0.phase = .done; $0.isRequesting = false; $0.fallback = nil; $0.gotExtended = extended; $0.sender = sender ?? $0.current?.username }
+        update(item.id) { $0.phase = .done; $0.isRequesting = false; $0.fallback = nil; $0.gotExtended = extended; $0.gotFake = isFake; $0.sender = sender ?? $0.current?.username }
         saveQueue()
         if let doubt { log.warning("\(item.name) : \(doubt)") }
         onFinish(self[item.id] ?? item, file, doubt)
@@ -500,7 +534,7 @@ final class DownloadCenter {
     private func fail(_ item: DownloadItem, _ message: String) {
         if let fallback = self[item.id]?.fallback {
             log.info("\(item.name) : personne n'a mieux, le faux sans perte est proposé")
-            return deliver(item, fallback.file, doubt: fallback.doubt, extended: fallback.isExtended, sender: fallback.username)
+            return deliver(item, fallback.file, doubt: fallback.doubt, extended: fallback.isExtended, sender: fallback.username, isFake: true)
         }
         log.error("\(item.name) : abandon. \(message)")
         update(item.id) { $0.phase = .failed(message); $0.isRequesting = false }
@@ -529,6 +563,11 @@ final class DownloadCenter {
 
     private static func isTransfer(_ transfer: SlskdTransfer, of item: DownloadItem) -> Bool {
         transfer.username == item.current?.username && transfer.filename == item.current?.file.filename
+    }
+
+    private nonisolated static func length(of file: URL) -> Double? {
+        guard let audio = try? AVAudioFile(forReading: file), audio.fileFormat.sampleRate > 0 else { return nil }
+        return Double(audio.length) / audio.fileFormat.sampleRate
     }
 
     /// slskd nettoie le nom du fichier et le numérote s'il existe déjà : la taille départage.

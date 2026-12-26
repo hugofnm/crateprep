@@ -311,7 +311,7 @@ public struct TrackMatcher: Sendable {
         return Match(entryKey: target.key, candidate: candidate, verdict: verdict, score: score)
     }
 
-    fileprivate static func format(_ seconds: Double) -> String {
+    static func format(_ seconds: Double) -> String {
         let total = Int(seconds.rounded())
         return "\(total / 60):\(String(format: "%02d", total % 60))"
     }

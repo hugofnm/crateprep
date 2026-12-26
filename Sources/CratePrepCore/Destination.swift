@@ -59,6 +59,13 @@ public struct Destination: Codable, Hashable, Sendable {
         return nil
     }
 
+    /// La racine du volume, s'il est monté.
+    public func volumeRoot() -> URL? {
+        var copy = self
+        copy.relativePath = ""
+        return copy.resolve()
+    }
+
     public var displayPath: String {
         ([volumeName] + relativePath.split(separator: "/").map(String.init)).joined(separator: " › ")
     }

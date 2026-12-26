@@ -53,6 +53,13 @@ private struct FilesSettings: View {
                 Text("Les fichiers qui correspondent à une playlist sont rangés dès leur arrivée dans ce dossier. Les autres ne sont jamais touchés.")
             }
             Section {
+                Toggle("Faire analyser les nouveaux morceaux par rekordbox", isOn: $model.settings.analysesAutomatically)
+            } header: {
+                Text("rekordbox")
+            } footer: {
+                Text("Pour les playlists liées à rekordbox. Quand le Mac est inactif, CratePrep ouvre rekordbox, lui fait importer le dossier, attend l'analyse, puis le referme et la copie sur la clé. Demande l'autorisation Accessibilité.")
+            }
+            Section {
                 ForEach(model.settings.libraryFolders, id: \.self) { path in
                     LabeledContent(short(path)) {
                         Button("Retirer", systemImage: "minus.circle") { model.settings.libraryFolders.removeAll { $0 == path } }
@@ -123,6 +130,13 @@ private struct AccountSettings: View {
                     Text("Certains utilisateurs n'envoient rien à qui partage trop peu de fichiers. CratePrep complète ce dossier avec des clics de métronome ; tu peux y ajouter ce que tu veux, tout son contenu est public.")
                 }
                 Section {
+                    Toggle("Partager les playlists de la clé USB", isOn: $model.settings.soulseek.sharesPlaylists)
+                    if model.settings.soulseek.sharesPlaylists {
+                        let names = model.sharedPlaylists.map(\.playlist.name)
+                        LabeledContent("Partagées en ce moment") {
+                            Text(names.isEmpty ? "Aucune" : names.joined(separator: ", ")).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                        }
+                    }
                     LabeledContent("Dossier personnel") {
                         HStack {
                             if let path = model.settings.soulseek.sharedFolder {
@@ -139,7 +153,7 @@ private struct AccountSettings: View {
                 } header: {
                     Text("Partage supplémentaire")
                 } footer: {
-                    Text("Facultatif. Tout le contenu du dossier choisi devient visible et téléchargeable par n'importe qui sur Soulseek : n'y mets que ce que tu as le droit de diffuser.")
+                    Text("Facultatif. Les playlists sont partagées tant que la clé est branchée ; celles rangées à la racine de la clé ne le sont pas. Tout le contenu des dossiers choisis devient visible et téléchargeable par n'importe qui sur Soulseek : n'y mets que ce que tu as le droit de diffuser.")
                 }
             }
         }
@@ -170,7 +184,7 @@ private struct QualitySettings: View {
                 Text("Le premier format de la liste est choisi en priorité.")
             }
             Section {
-                Toggle("Convertir si le format est introuvable", isOn: $model.settings.soulseek.convertsFormats)
+                Toggle("Convertir vers le format préféré", isOn: $model.settings.soulseek.convertsFormats)
                 Picker("AIFF, WAV et FLAC", selection: $model.settings.soulseek.losslessQuality) {
                     Text("16 bits, 48 kHz maximum").tag(LosslessQuality.compatible)
                     Text("24 bits, 48 kHz maximum").tag(LosslessQuality.high)
@@ -182,7 +196,7 @@ private struct QualitySettings: View {
             } header: {
                 Text("Conversion")
             } footer: {
-                Text("\(advice) FLAC, WAV et AIFF se convertissent entre eux, MP3 et AAC entre eux.\(AudioConverter.mp3Encoder == nil ? " Pour créer des MP3, installe lame : brew install lame." : "")")
+                Text("S'applique aux téléchargements Soulseek et au dossier surveillé. \(advice) FLAC, WAV et AIFF se convertissent entre eux, MP3 et AAC entre eux.\(AudioConverter.mp3Encoder == nil ? " Pour créer des MP3, installe lame : brew install lame." : "")")
             }
         }
     }

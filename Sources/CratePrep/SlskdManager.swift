@@ -9,6 +9,8 @@ final class SlskdManager: @unchecked Sendable {
     let dataDir: URL
     /// Sortie de slskd depuis son dernier démarrage.
     let logURL: URL
+    /// Historique des transferts, tenu par slskd.
+    var historyURL: URL { dataDir.appendingPathComponent("data/transfers.db") }
     let apiKey: String
     let port: Int
 

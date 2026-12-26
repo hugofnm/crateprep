@@ -9,6 +9,8 @@ struct AppSettings: Codable, Equatable {
     /// Un morceau commun à plusieurs playlists n'est rangé qu'une fois.
     var avoidsCopies = true
     var syncsOnLaunch = true
+    /// Ouvre rekordbox pour lui faire analyser les nouveaux morceaux des playlists liées.
+    var analysesAutomatically = false
     var soulseek = SoulseekSettings()
 
     init() {}
@@ -21,6 +23,7 @@ struct AppSettings: Codable, Equatable {
         trashOriginals = try box.decodeIfPresent(Bool.self, forKey: .trashOriginals) ?? trashOriginals
         avoidsCopies = try box.decodeIfPresent(Bool.self, forKey: .avoidsCopies) ?? avoidsCopies
         syncsOnLaunch = try box.decodeIfPresent(Bool.self, forKey: .syncsOnLaunch) ?? syncsOnLaunch
+        analysesAutomatically = try box.decodeIfPresent(Bool.self, forKey: .analysesAutomatically) ?? analysesAutomatically
         soulseek = try box.decodeIfPresent(SoulseekSettings.self, forKey: .soulseek) ?? soulseek
     }
 }
@@ -95,9 +98,15 @@ final class AppModel {
                 || new.sharesBuffer != old.sharesBuffer || new.bufferFolder != old.bufferFolder || new.bufferCount != old.bufferCount {
                 scheduleSlskdRestart()
             }
+            if new.sharesPlaylists != old.sharesPlaylists { refreshShares() }
             var others = settings
             others.soulseek = old
             others.syncsOnLaunch = oldValue.syncsOnLaunch
+            others.analysesAutomatically = oldValue.analysesAutomatically
+            if settings.analysesAutomatically, !oldValue.analysesAutomatically {
+                RekordboxImporter.askPermission()
+                rekordbox.request()
+            }
             if others != oldValue || new.cacheFolder != old.cacheFolder { requestScan(library: true) }
             if new.autoDownload, !old.autoDownload { downloadMissing() }
         }
@@ -106,6 +115,7 @@ final class AppModel {
     let log: ActivityLog
     let downloads: DownloadCenter
     let backups: BackupCenter
+    let rekordbox: RekordboxCenter
     let preview = PreviewPlayer()
     /// Change à chaque volume branché ou débranché.
     private(set) var mountRevision = 0
@@ -133,7 +143,16 @@ final class AppModel {
     /// Fichiers téléchargés pour un morceau précis, en attente d'analyse (clé = entry ID).
     @ObservationIgnored private var delivered: [String: (path: String, date: Date)] = [:]
     /// Un morceau vient d'être rangé : la sauvegarde suit quand tout est calme.
-    private(set) var hasFiled = false
+    private(set) var hasFiled = false { didSet { if hasFiled, settings.soulseek.sharesPlaylists { sharesAreStale = true } } }
+    /// Dossiers actuellement connus de slskd.
+    @ObservationIgnored var writtenShares: [SharedFolder] = []
+    /// Des morceaux ont été rangés depuis la dernière lecture des partages.
+    @ObservationIgnored var sharesAreStale = false
+    /// Clés en cours d'éjection, qu'il ne faut plus partager.
+    @ObservationIgnored var heldVolumes: Set<String> = []
+    @ObservationIgnored var shareTask: Task<Void, Never>?
+    @ObservationIgnored var staleSharesTask: Task<Void, Never>?
+    @ObservationIgnored let shareClient = SlskdClient()
     /// Playlists dont macOS refuse de montrer le dossier.
     private(set) var deniedIDs: Set<String> = []
     /// Place libre pour chaque playlist, relevée pendant l'analyse.
@@ -162,8 +181,24 @@ final class AppModel {
         log = ActivityLog(folder: folder)
         downloads = DownloadCenter(connection: SlskdConnection(host: slskdManager.hostURL, apiKey: slskdManager.apiKey), log: log, folder: folder)
         backups = BackupCenter(log: log, folder: folder)
+        rekordbox = RekordboxCenter(log: log, folder: folder)
         load()
         backups.onChange = { [weak self] in self?.save() }
+        rekordbox.jobs = { [weak self] in self?.rekordboxJobs() }
+        rekordbox.canAnalyse = { [weak self] in
+            guard let self, self.settings.analysesAutomatically else { return .off }
+            // rekordbox passe devant quelques secondes : pas pendant que l'utilisateur tape ou que des morceaux arrivent encore.
+            let isIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > 15
+            return self.worker == nil && !self.downloads.isBusy && self.preparation == nil && isIdle ? .now : .later
+        }
+        rekordbox.onSync = { [weak self] id, playlist, volume, result in
+            guard let self, let p = self.playlists.firstIndex(where: { $0.id == id }), var link = self.playlists[p].rekordbox, link.playlist == playlist else { return }
+            link.synced = result.synced
+            link.volume = volume
+            link.lastSync = Date()
+            self.playlists[p].rekordbox = link
+            self.save()
+        }
         backups.onRestore = { [weak self] old, new in self?.moveKey(from: old, to: new) }
         downloads.settings = settings.soulseek
         downloads.onFinish = { [weak self] item, file, doubt in
@@ -205,9 +240,20 @@ final class AppModel {
                 }
             }
         }
-        // Une clé ne s'éjecte pas pendant qu'un extrait la lit.
-        center.addObserver(forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.preview.stop() }
+        // Une clé ne s'éjecte pas pendant qu'un extrait ou un envoi la lit.
+        center.addObserver(forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main) { [weak self] notification in
+            let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+            MainActor.assumeIsolated {
+                self?.preview.stop()
+                self?.rekordbox.releaseKeys()
+                guard let self, let volume, !self.heldVolumes.contains(volume.standardizedFileURL.path) else { return }
+                Task {
+                    await self.holdShares(on: volume)
+                    // Si l'éjection a échoué, le partage reprend.
+                    try? await Task.sleep(for: .seconds(20))
+                    self.resumeShares(on: volume)
+                }
+            }
         }
         requestScan(library: true)
         backups.startAutomatic()
@@ -299,6 +345,7 @@ final class AppModel {
     func remove(_ id: String) {
         guard isEditable(id) else { return }
         playlists.removeAll { $0.id == id }
+        rekordbox.forget(id)
         if selection == id { selection = playlists.first?.id }
         save()
     }
@@ -516,6 +563,40 @@ final class AppModel {
         return panel
     }
 
+    // MARK: - rekordbox
+
+    /// `playlist` désigne la playlist rekordbox de la clé ; `nil` pour ne plus la suivre.
+    func link(_ id: String, to playlist: [String]?) {
+        guard let p = playlists.firstIndex(where: { $0.id == id }), playlists[p].rekordbox?.playlist != playlist else { return }
+        playlists[p].rekordbox = playlist.map { RekordboxLink(playlist: $0) }
+        rekordbox.forget(id)
+        save()
+        if playlist != nil { rekordbox.request(after: .zero) }
+    }
+
+    /// Remet dans la playlist rekordbox les fichiers du dossier qui en ont été sortis.
+    func restoreWithdrawn(_ id: String) {
+        guard !rekordbox.isSyncing, let paths = rekordbox.withdrawn[id], let p = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[p].rekordbox?.synced.subtract(paths)
+        save()
+        rekordbox.linkChanged(id)
+    }
+
+    /// Pendant un formatage ou une restauration, un dossier incomplet passerait pour un tri.
+    private func rekordboxJobs() -> [RekordboxCenter.Job]? {
+        guard formatting == nil, !backups.backups.contains(where: { backups.isRunning($0.id) }) else { return nil }
+        return playlists.compactMap { playlist in
+            guard let link = playlist.rekordbox, !deniedIDs.contains(playlist.id), let destination = playlist.destination,
+                  let folder = destination.resolve(), let volume = destination.volumeRoot() else { return nil }
+            let order = playlist.entries.compactMap { entry -> (name: String, track: Track)? in
+                if case .done(let name) = entry.state { (name, entry.filedTrack) } else { nil }
+            }
+            // À la racine, nos propres écritures relanceraient la surveillance sans fin.
+            return RekordboxCenter.Job(id: playlist.id, link: link, folder: folder, volume: volume, volumeID: destination.volumeUUID ?? destination.volumePath,
+                                       order: order, canWatch: !destination.relativePath.isEmpty)
+        }
+    }
+
     // MARK: - Morceaux écartés
 
     /// `playlistID` limite le refus à une playlist ; sans lui, il vaut partout.
@@ -621,8 +702,11 @@ final class AppModel {
             block(fake.username)
             blocked = fake.username
         }
+        let size = isRefusal && isDownload(path)
+            ? (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) : nil
         update(id, entry.id) {
             $0.rejected.insert(path)
+            if let size { $0.refusedSizes = ($0.refusedSizes ?? []).union([size]) }
             $0.withdraw()
         }
         preview.stop()
@@ -677,6 +761,7 @@ final class AppModel {
             $0.replaces = old.replaces
             $0.isExtended = old.isExtended
             $0.fake = old.fake
+            $0.refusedSizes = old.refusedSizes
         }
         startWorker()
         return true
@@ -713,7 +798,7 @@ final class AppModel {
     func isBusy(_ volume: ExternalVolume) -> Bool {
         isScanning || !inspectionQueue.isEmpty || preparation != nil || formatting != nil
             || playlists(on: volume).contains { Tally($0).active > 0 }
-            || backups.backups.contains { backups.isRunning($0.id) }
+            || backups.backups.contains { backups.isRunning($0.id) } || rekordbox.isSyncing || rekordbox.analysing != nil
     }
 
     /// Contrôle les fichiers qui ne l'ont pas été, puis met la sauvegarde à jour.
@@ -726,6 +811,10 @@ final class AppModel {
                 .map { EntryKey(playlist: playlist.id, entry: $0.id) }
         })
         while !inspectionQueue.isEmpty || isScanning { try? await Task.sleep(for: .milliseconds(300)) }
+        if playlists(on: volume).contains(where: { $0.rekordbox != nil }), !backups.backups.contains(where: { backups.isRunning($0.id) }) {
+            preparation = "Playlists rekordbox…"
+            await rekordbox.syncNow()
+        }
         preparation = "Sauvegarde…"
         let copies = backups.backups.filter { $0.source.isVolume(volume) }.map(\.id)
         backupTask?.cancel()
@@ -737,6 +826,8 @@ final class AppModel {
     func eject(_ volume: ExternalVolume) async {
         guard !isBusy(volume) else { return }
         preview.stop()
+        await holdShares(on: volume.url)
+        defer { resumeShares(on: volume.url) }
         do {
             try await Task.detached { try NSWorkspace.shared.unmountAndEjectDevice(at: volume.url) }.value
             show("Tu peux retirer « \(volume.name) »")
@@ -747,6 +838,8 @@ final class AppModel {
     func rename(_ volume: ExternalVolume, _ disk: KeyDisk, to name: String) async {
         guard !isBusy(volume), let old = Destination(folder: volume.url) else { return }
         preview.stop()
+        await holdShares(on: volume.url)
+        defer { resumeShares(on: volume.url) }
         do {
             let url = try await Task.detached { try disk.rename(volume: volume.url, to: name) }.value
             refreshVolumes()
@@ -782,6 +875,8 @@ final class AppModel {
         formatting = volume.id
         defer { formatting = nil }
         preview.stop()
+        await holdShares(on: volume.url)
+        defer { resumeShares(on: volume.url) }
         let moved = playlists(on: volume).map(\.id)
         // Un remplacement annulable vise une corbeille qui va disparaître.
         undoActions = []
@@ -979,7 +1074,9 @@ final class AppModel {
             }
         }
         worker = nil
+        if playlists.contains(where: { $0.rekordbox != nil }) { rekordbox.request() }
         if hasFiled { scheduleBackup() }
+        scheduleShareRefresh()
     }
 
     /// Attend une accalmie : inutile de relancer la sauvegarde après chaque morceau.
@@ -1053,10 +1150,10 @@ final class AppModel {
     }
 
     /// Un fichier choisi à la main est rangé sans autre question ; les autres passent par la reconnaissance.
-    /// Un faux « sans perte » demande toujours l'avis de l'utilisateur.
+    /// Un faux « sans perte » ou un fichier dont l'app n'est pas sûre demande toujours l'avis de l'utilisateur.
     private func receive(_ path: String, for item: DownloadItem, doubt: String?) {
         let isExtended = item.gotExtended ? true : nil
-        let fake = doubt == nil ? nil : item.sender.map { FakeSource(path: path, username: $0) }
+        let fake = !item.gotFake ? nil : item.sender.map { FakeSource(path: path, username: $0) }
         for playlist in playlists {
             guard let entry = playlist.entries.first(where: { $0.id == item.id }), entry.replaces != nil, entry.state.isFiled else { continue }
             update(playlist.id, entry.id) {
@@ -1321,8 +1418,8 @@ final class AppModel {
                 let trashes = origin == .inbox && (settings.trashOriginals || isDownload)
                 let old = entry.replaces.map { folder.appendingPathComponent($0) }
                 let rebuilds = old?.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path
-                // Seuls les téléchargements suivent le format et la qualité choisis ; les fichiers personnels restent tels quels.
-                let rules = isDownload || rebuilds ? settings.soulseek.conversionRules : ConversionRules()
+                // Les téléchargements et le dossier surveillé suivent le format et la qualité choisis ; les fichiers venus d'ailleurs restent tels quels.
+                let rules = origin == .inbox || rebuilds ? settings.soulseek.conversionRules : ConversionRules()
                 let label = "\(entry.track.artist) – \(entry.track.title)"
                 do {
                     let name = try await filer.file(URL(fileURLWithPath: path), track: entry.filedTrack, into: folder,
@@ -1421,15 +1518,15 @@ final class AppModel {
                 let added = try await Task.detached { try ShareBuffer.fill(folder, minimum: count) }.value
                 if added > 0 { log.info("Dossier tampon : \(added) fichiers ajoutés") }
             }
-            let shared = (s.sharesBuffer ? [s.bufferFolder] : []) + (s.sharedFolder.map { [$0] } ?? [])
-            try slskdManager.writeConfig(username: s.username, password: s.password, finishedDir: s.finishedFolder,
-                                         incompleteDir: s.incompleteFolder, sharedFolders: shared.filter(Self.exists))
+            try writeSlskdConfig()
             try slskdManager.start()
             try await slskdManager.waitForLogin()
             await downloads.engineStarted()
             slskdStatus = .running
             log.info("Connecté à Soulseek")
-            if shared.isEmpty { log.info("Aucun dossier partagé : certains utilisateurs refusent d'envoyer leurs fichiers") }
+            if writtenShares.isEmpty { log.info("Aucun dossier partagé : certains utilisateurs refusent d'envoyer leurs fichiers") }
+            // Une clé a pu être branchée ou retirée pendant le démarrage.
+            refreshShares()
             if s.autoDownload { downloadMissing() }
             retryNotFound()
         } catch {

@@ -49,9 +49,9 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
     public var password = ""
     public var preferredFormats: [AudioPreference] = [.flac, .mp3]
     public var minBitrate = 256
-    /// Prend un format équivalent et le convertit quand personne n'a le format voulu.
+    /// Convertit un format équivalent au format voulu : sur Soulseek quand personne n'a mieux, et dans le dossier surveillé.
     public var convertsFormats = true
-    /// Allège les fichiers sans perte téléchargés.
+    /// Allège les fichiers sans perte téléchargés ou pris dans le dossier surveillé.
     public var losslessQuality = LosslessQuality.compatible
     /// Débit des MP3 et AAC créés par conversion.
     public var conversionBitrate = 320
@@ -81,6 +81,8 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
     public var bufferCount = 15
     /// Dossier personnel partagé en plus, si on le choisit.
     public var sharedFolder: String?
+    /// Partage aussi les dossiers des playlists rangées sur une clé, tant qu'elle est branchée.
+    public var sharesPlaylists = false
 
     public init() {}
 
@@ -116,6 +118,7 @@ public struct SoulseekSettings: Codable, Equatable, Sendable {
         try read(.sharesBuffer, &sharesBuffer)
         try read(.bufferFolder, &bufferFolder)
         try read(.bufferCount, &bufferCount)
+        try read(.sharesPlaylists, &sharesPlaylists)
         sharedFolder = try box.decodeIfPresent(String.self, forKey: .sharedFolder)
     }
 }
@@ -139,6 +142,19 @@ public enum SoulseekQuery {
     /// Recherches à essayer dans l'ordre : le titre complet, puis sans les mentions qui bloquent souvent la recherche.
     public static func variants(for track: Track) -> [String] {
         let full = clean("\(track.artist) \(track.title)")
+        let (artist, title) = simplified(track)
+        let short = clean("\(artist) \(title)")
+        return short.isEmpty || short == full ? [full] : [full, short]
+    }
+
+    /// Recherches de dernier recours : le titre seul, puis l'artiste seul. Leurs résultats demandent un tri plus strict (`broad`).
+    public static func fallbacks(for track: Track) -> [String] {
+        let (artist, title) = simplified(track)
+        var seen = Set(variants(for: track).map { $0.lowercased() })
+        return [clean(title), clean(artist)].filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    private static func simplified(_ track: Track) -> (artist: String, title: String) {
         // Un remix reste indiqué : sans lui, on trouverait un autre morceau.
         let title = track.title
             .replacingOccurrences(of: #"[\(\[][^\)\]]*\b(feat|ft|featuring|with|radio edit|original mix|remaster(ed)?)\b[^\)\]]*[\)\]]"#,
@@ -147,8 +163,7 @@ public enum SoulseekQuery {
                                   with: " ", options: [.regularExpression, .caseInsensitive])
         let artist = track.artist.replacingOccurrences(of: #"(\s*[,&]\s|\s(feat|ft)\b\.?).*$"#, with: " ",
                                                        options: [.regularExpression, .caseInsensitive])
-        let short = clean("\(artist) \(title)")
-        return short.isEmpty || short == full ? [full] : [full, short]
+        return (artist, title)
     }
 
     /// Recherche de la version longue, `nil` si le titre en désigne déjà une.
@@ -324,12 +339,67 @@ public actor SlskdClient {
 
     /// Annule le transfert et l'efface de la liste de slskd. Un fichier déjà terminé reste sur le disque.
     public func removeDownload(_ transfer: SlskdTransfer, connection: SlskdConnection) async {
-        let path = "/api/v0/transfers/downloads/\(Self.escape(transfer.username))/\(transfer.id)"
+        await remove(transfer, from: "downloads", connection: connection)
+    }
+
+    private func remove(_ transfer: SlskdTransfer, from list: String, connection: SlskdConnection) async {
+        let path = "/api/v0/transfers/\(list)/\(Self.escape(transfer.username))/\(transfer.id)"
         // Un transfert en cours doit d'abord être annulé, puis effacé.
         for _ in 0..<(transfer.isCompleted ? 1 : 2) {
             guard let request = makeRequest(connection, path: "\(path)?remove=true", method: "DELETE") else { return }
             _ = try? await session.data(for: request)
         }
+    }
+
+    // MARK: - Partages
+
+    /// Relit les dossiers partagés. slskd remarque de lui-même un changement de configuration, en quelques secondes.
+    public func rescanShares(afterChange: Bool, connection: SlskdConnection) async throws {
+        if afterChange {
+            for _ in 0..<20 {
+                if await shareState(connection)?.scanPending == true { break }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        guard var request = makeRequest(connection, path: "/api/v0/shares", method: "PUT") else { throw SoulseekError.connectionFailed }
+        request.timeoutInterval = 60
+        for attempt in 1... {
+            let (data, response) = try await session.data(for: request)
+            // 409 : une lecture est déjà en cours, peut-être avec l'ancienne liste.
+            if (response as? HTTPURLResponse)?.statusCode == 409, attempt < 30 {
+                try await Task.sleep(for: .seconds(1))
+                continue
+            }
+            try Self.check(response, data, or: .connectionFailed)
+            break
+        }
+        for _ in 0..<120 {
+            guard await shareState(connection)?.scanning == true else { return }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    public func cancelShareScan(connection: SlskdConnection) async {
+        guard let request = makeRequest(connection, path: "/api/v0/shares", method: "DELETE") else { return }
+        _ = try? await session.data(for: request)
+    }
+
+    /// Arrête les envois de fichiers de ces dossiers partagés.
+    public func cancelUploads(from aliases: [String], connection: SlskdConnection) async {
+        guard let request = makeRequest(connection, path: "/api/v0/transfers/uploads"), let (data, _) = try? await session.data(for: request),
+              let users = try? JSONDecoder().decode([SlskdUserTransfers].self, from: data) else { return }
+        for transfer in users.flatMap({ $0.directories ?? [] }).flatMap({ $0.files ?? [] })
+        where !transfer.isCompleted && aliases.contains(where: { transfer.filename.hasPrefix($0 + "\\") }) {
+            await remove(transfer, from: "uploads", connection: connection)
+        }
+    }
+
+    private struct ShareState: Decodable { var scanPending: Bool, scanning: Bool }
+
+    private func shareState(_ connection: SlskdConnection) async -> ShareState? {
+        struct Application: Decodable { var shares: ShareState }
+        guard let request = makeRequest(connection, path: "/api/v0/application"), let (data, _) = try? await session.data(for: request) else { return nil }
+        return try? JSONDecoder().decode(Application.self, from: data).shares
     }
 
     /// `false` pendant une coupure entre slskd et le serveur Soulseek.
@@ -377,6 +447,8 @@ public enum SlskdPicker {
         public var conversion: AudioPreference?
         /// Rang du format voulu, puis conversion : un critère passe avant la note.
         var tier: Int
+        /// Ce qui empêche d'être sûr du fichier : l'utilisateur tranche.
+        public var doubt: String?
     }
 
     /// Rang du format et conversion éventuelle ; `nil` si le format n'est pas voulu.
@@ -435,12 +507,52 @@ public enum SlskdPicker {
         ranked(from: responses, track: track, preferences: preferences).first
     }
 
+    /// Écart de durée toléré, en secondes, quand la recherche ne portait que sur le titre ou l'artiste.
+    static let strictGap = 3.0
+
+    /// Ce qui rattache un fichier au morceau : 0 pour l'artiste (dossier ou nom du fichier), 1 pour l'album (dossier), `nil` sinon.
+    static func evidence(in file: SlskdFile, for track: Track) -> Int? {
+        func phrase(_ text: String) -> String { " \(TextNormalizer.normalize(text)) " }
+        let folders = file.filename.split(whereSeparator: { $0 == "\\" || $0 == "/" }).dropLast().map { phrase($0.replacingOccurrences(of: "_", with: " ")) }
+        let title = phrase(track.title)
+        let artists = ([track.artist] + TrackMatcher.artists(track.artist)).map(phrase).filter { $0 != "  " }
+        if artists.contains(where: { artist in folders.contains { $0.contains(artist) } }) { return 0 }
+        // Dans le nom du fichier, un artiste qui figure aussi dans le titre ne prouve rien.
+        let name = phrase((file.displayName as NSString).deletingPathExtension.replacingOccurrences(of: "_", with: " "))
+        if artists.contains(where: { name.contains($0) && !title.contains($0) }) { return 0 }
+        // Un album qui porte le nom du morceau ne dit rien de plus que le titre.
+        let album = phrase(track.album.replacingOccurrences(of: #"\s*([-\(\[]\s*)?\b(single|ep)\b[\)\]]?\s*$"#, with: "", options: [.regularExpression, .caseInsensitive]))
+        guard album != "  ", !title.contains(album) else { return nil }
+        return folders.contains { $0.contains(album) } ? 1 : nil
+    }
+
+    /// Juge un fichier trouvé par une recherche large. `penalty` classe les doutes entre eux ; `nil` si trop peu de choses concordent.
+    static func judge(_ file: SlskdFile, for track: Track) -> (penalty: Int, doubt: String?)? {
+        let evidence = evidence(in: file, for: track)
+        let wanted = track.duration.flatMap { $0 > 0 ? $0 : nil }, length = file.length.flatMap { $0 > 0 ? Double($0) : nil }
+        let doubt = lengthDoubt(length, for: track)
+        guard let evidence else { return doubt == nil ? (6000, "Artiste à confirmer") : nil }
+        guard let doubt else { return (evidence * 1000, nil) }
+        guard let wanted, let length else { return (2000 + evidence * 1000, doubt) }
+        return abs(length - wanted) <= 30 ? (4000 + evidence * 1000, doubt) : nil
+    }
+
+    /// `nil` quand la durée confirme le morceau.
+    public static func lengthDoubt(_ length: Double?, for track: Track) -> String? {
+        guard let wanted = track.duration, wanted > 0, let length else { return "Durée inconnue" }
+        return abs(length - wanted) <= strictGap ? nil : "Durée différente (\(TrackMatcher.format(length)) au lieu de \(TrackMatcher.format(wanted)))"
+    }
+
     /// Les meilleurs fichiers dans l'ordre, un seul par utilisateur : chacun sert de recours au précédent.
+    /// `broad` : la recherche ne portait que sur le titre ou l'artiste. Les fichiers douteux suivent alors les sûrs, avec leur `doubt`.
+    /// `refused` : tailles des fichiers déjà refusés pour ce morceau.
     public static func ranked(
         from responses: [SlskdPeerResponse],
         track: Track,
         preferences: SoulseekSettings,
-        extended: Bool = false
+        extended: Bool = false,
+        broad: Bool = false,
+        refused: Set<Int64> = []
     ) -> [Scored] {
         var candidates: [Scored] = []
         let names = Array(Set(responses.flatMap { ($0.files ?? []).map(\.displayName) }))
@@ -450,15 +562,23 @@ public enum SlskdPicker {
             let freeSlots = peer.hasFreeUploadSlot == true
             for file in peer.files ?? [] {
                 let ext = file.fileExtension
-                guard AudioFormat.knownExtensions.contains(ext), !wrong.contains(file.displayName) else { continue }
+                guard AudioFormat.knownExtensions.contains(ext), !wrong.contains(file.displayName),
+                      !(file.size.map(refused.contains) ?? false) else { continue }
 
-                var score = 0.0
+                var score = 0.0, doubt: String?
 
                 // Le format voulu, sinon un équivalent à convertir, avant de passer au format suivant.
                 guard let place = placement(of: ext, preferences) else { continue }
                 var tier = place.tier
                 // Une très longue file d'attente ne vaut pas mieux que le format suivant.
                 if !freeSlots, (peer.queueLength ?? 0) > 50 { tier += 100 }
+
+                // Recherche large : la durée et le dossier doivent confirmer le morceau.
+                if broad {
+                    guard let verdict = judge(file, for: track) else { continue }
+                    tier += verdict.penalty
+                    doubt = verdict.doubt
+                }
 
                 // Bitrate: lossless gets top marks, lossy scored by bitrate
                 let isLossless = ["flac", "wav", "aiff", "aif"].contains(ext)
@@ -495,10 +615,15 @@ public enum SlskdPicker {
                 }
 
                 candidates.append(Scored(username: peer.username, file: file, score: score, freeSlots: freeSlots,
-                                         conversion: place.conversion, tier: tier))
+                                         conversion: place.conversion, tier: tier, doubt: doubt))
             }
         }
 
+        return best(candidates)
+    }
+
+    /// Du meilleur au moins bon, un seul fichier par utilisateur.
+    public static func best(_ candidates: [Scored]) -> [Scored] {
         var users: Set<String> = []
         return candidates.sorted { ($1.tier, $0.score) > ($0.tier, $1.score) }.filter { users.insert($0.username).inserted }
     }

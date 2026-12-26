@@ -123,6 +123,8 @@ public struct TrackEntry: Codable, Identifiable, Hashable, Sendable {
     public var fake: FakeSource?
     /// Contrôle du fichier rangé.
     public var report: FileReport?
+    /// Tailles des fichiers Soulseek refusés pour ce morceau : un nouvel essai n'y revient pas.
+    public var refusedSizes: Set<Int64>?
 
     /// Abandonne le fichier proposé : l'ancien reprend sa place, sinon le morceau manque.
     public mutating func withdraw() {
@@ -178,6 +180,8 @@ public struct Playlist: Codable, Identifiable, Sendable {
     public var blacklist: [Track]?
     /// Cherche d'abord la version longue de chaque morceau.
     public var prefersExtended: Bool?
+    /// Playlist rekordbox de la clé qui suit le dossier.
+    public var rekordbox: RekordboxLink?
 
     public var isMaster: Bool { sources != nil }
     /// Morceaux mis en pause tant qu'un doute n'est pas levé.
@@ -204,6 +208,7 @@ public struct Playlist: Codable, Identifiable, Sendable {
         destination = old.destination
         blacklist = old.blacklist
         prefersExtended = old.prefersExtended
+        rekordbox = old.rekordbox
         inheritProgress(from: old.entries)
     }
 
@@ -231,6 +236,8 @@ public struct Playlist: Codable, Identifiable, Sendable {
             entries[index].report = old[best].report
             entries[index].fake = old[best].fake
             if found.contains(where: { old[$0].allowsCopy == true }) { entries[index].allowsCopy = true }
+            let refused = found.reduce(into: Set<Int64>()) { $0.formUnion(old[$1].refusedSizes ?? []) }
+            entries[index].refusedSizes = refused.isEmpty ? nil : refused
             entries[index].rejected = found.reduce(into: []) { $0.formUnion(old[$1].rejected) }
             if entries[index].track.genre == nil, old[best].track.songID == entries[index].track.songID {
                 entries[index].track = old[best].track
