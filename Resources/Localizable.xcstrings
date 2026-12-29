@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "" : {
+      "shouldTranslate" : false
+    },
     "  %lld tracks · %@" : {
       "localizations" : {
         "en" : {
@@ -1231,6 +1234,46 @@
                       "value" : "%arg retirés"
                     }
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld results" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld result"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld results"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld résultat"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld résultats"
                 }
               }
             }
@@ -2650,6 +2693,16 @@
         }
       }
     },
+    "Blocked" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bloqués"
+          }
+        }
+      }
+    },
     "Blocked users" : {
       "localizations" : {
         "fr" : {
@@ -3160,6 +3213,16 @@
         }
       }
     },
+    "Connection failed." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connexion impossible."
+          }
+        }
+      }
+    },
     "Connection failed. Try again in a moment." : {
       "localizations" : {
         "fr" : {
@@ -3289,6 +3352,79 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Créer"
+          }
+        }
+      }
+    },
+    "Deezer" : {
+      "shouldTranslate" : false
+    },
+    "Deezer is disabled" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deezer est désactivé"
+          }
+        }
+      }
+    },
+    "Deezer: %@ – %@ downloaded" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deezer : %1$@ – %2$@ téléchargé"
+          }
+        }
+      }
+    },
+    "Deezer: %@ – %@ failed. %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deezer : échec pour %1$@ – %2$@. %3$@"
+          }
+        }
+      }
+    },
+    "Deezer: %@ – %@, attempt %lld failed. %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deezer : %1$@ – %2$@, échec de la tentative %3$lld. %4$@"
+          }
+        }
+      }
+    },
+    "Deezer: retrying %@ – %@ in %lld s" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deezer : nouvel essai pour %1$@ – %2$@ dans %3$lld s"
+          }
+        }
+      }
+    },
+    "Download this track" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Télécharger ce morceau"
+          }
+        }
+      }
+    },
+    "Downloads tracks from Deezer, available as a fallback in the manual search window." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Télécharge des morceaux depuis Deezer, en solution de secours dans la fenêtre de recherche manuelle."
           }
         }
       }
@@ -3663,6 +3799,26 @@
         }
       }
     },
+    "Enable Deezer" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activer Deezer"
+          }
+        }
+      }
+    },
+    "Enable Deezer in the settings." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Active Deezer dans les réglages."
+          }
+        }
+      }
+    },
     "Enable Soulseek" : {
       "localizations" : {
         "fr" : {
@@ -4023,6 +4179,16 @@
         }
       }
     },
+    "FLAC is not available for this track." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le FLAC n'est pas disponible pour ce morceau."
+          }
+        }
+      }
+    },
     "Folder" : {
       "localizations" : {
         "fr" : {
@@ -4302,6 +4468,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Installation…"
+          }
+        }
+      }
+    },
+    "invalid download link" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "lien de téléchargement invalide"
           }
         }
       }
@@ -4775,6 +4951,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aucune sauvegarde. Choisis un dossier du Mac, un partage réseau ou une deuxième clé."
+          }
+        }
+      }
+    },
+    "No blocked users" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun utilisateur bloqué"
           }
         }
       }
@@ -5415,6 +5601,16 @@
         }
       }
     },
+    "Rate limit reached. Try again in a moment." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trop de requêtes. Réessaie dans un instant."
+          }
+        }
+      }
+    },
     "Ratio: %@" : {
       "localizations" : {
         "fr" : {
@@ -5845,6 +6041,16 @@
         }
       }
     },
+    "Search “%@ – %@” on Deezer" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher « %1$@ – %2$@ » sur Deezer"
+          }
+        }
+      }
+    },
     "Search “%@”" : {
       "localizations" : {
         "fr" : {
@@ -5861,6 +6067,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Recherches en même temps"
+          }
+        }
+      }
+    },
+    "Searching on Deezer…" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recherche sur Deezer…"
           }
         }
       }
@@ -6128,6 +6344,16 @@
         }
       }
     },
+    "Source" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Source"
+          }
+        }
+      }
+    },
     "Spotify only shows the first 100 tracks publicly: %lld read out of %lld for %@. Split it into playlists of 100 tracks and combine them into a master playlist." : {
       "localizations" : {
         "fr" : {
@@ -6377,6 +6603,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La page Apple Music a changé de format, impossible de lire la playlist."
+          }
+        }
+      }
+    },
+    "The download service is unavailable. Try again later." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le service de téléchargement est indisponible. Réessaie plus tard."
+          }
+        }
+      }
+    },
+    "The service did not return a download link." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le service n'a pas renvoyé de lien de téléchargement."
           }
         }
       }
@@ -6811,6 +7057,26 @@
         }
       }
     },
+    "the transfer failed" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "le transfert a échoué"
+          }
+        }
+      }
+    },
+    "the transfer was cancelled" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "le transfert a été annulé"
+          }
+        }
+      }
+    },
     "The whole content of the backup is copied to it. Nothing is erased: a different file with the same name goes to “%@”. Your playlists and the backup will then use this drive." : {
       "localizations" : {
         "fr" : {
@@ -7061,6 +7327,16 @@
         }
       }
     },
+    "Track not found on Deezer." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Morceau introuvable sur Deezer."
+          }
+        }
+      }
+    },
     "Tracks already filed stay on the drive." : {
       "localizations" : {
         "fr" : {
@@ -7107,6 +7383,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Essaie avec moins de mots."
+          }
+        }
+      }
+    },
+    "Unexpected response: %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réponse inattendue : %@"
+          }
+        }
+      }
+    },
+    "unreadable response" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "réponse illisible"
           }
         }
       }
@@ -7327,6 +7623,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Utilisateurs essayés par morceau"
+          }
+        }
+      }
+    },
+    "Users you block from Soulseek results appear here." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les utilisateurs que tu bloques depuis les résultats Soulseek apparaissent ici."
           }
         }
       }
@@ -8016,12 +8322,32 @@
         }
       }
     },
+    "the user could not send the file" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "l'utilisateur n'a pas pu envoyer le fichier"
+          }
+        }
+      }
+    },
     "the user is not responding" : {
       "localizations" : {
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "l'utilisateur ne répond pas"
+          }
+        }
+      }
+    },
+    "the user's file has changed since the search" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "le fichier de l'utilisateur a changé depuis la recherche"
           }
         }
       }

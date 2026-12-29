@@ -5,9 +5,11 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             Tab("Files", systemImage: "folder") { FilesSettings() }
-            Tab("Soulseek", systemImage: "person.crop.circle") { AccountSettings() }
             Tab("Quality", systemImage: "waveform") { QualitySettings() }
             Tab("Downloads", systemImage: "arrow.down.circle") { DownloadSettings() }
+            Tab("Blocked", systemImage: "person.slash") { BlockedUsersSettings() }
+            Tab("Soulseek", systemImage: "person.crop.circle") { AccountSettings() }
+            Tab("Deezer", systemImage: "music.quarternote.3") { DeezerSettingsView() }
         }
         .formStyle(.grouped)
         .frame(width: 560)
@@ -246,15 +248,6 @@ private struct DownloadSettings: View {
             } footer: {
                 Text("If a user refuses or does not respond, the next one is tried. Nothing is searched while the app is closed.")
             }
-            if !model.settings.soulseek.blockedUsers.isEmpty {
-                Section("Blocked users") {
-                    ForEach(model.settings.soulseek.blockedUsers, id: \.self) { name in
-                        LabeledContent(name) {
-                            Button("Unblock") { model.settings.soulseek.blockedUsers.removeAll { $0 == name } }
-                        }
-                    }
-                }
-            }
             Section {
                 LabeledContent("Folder") {
                     HStack {
@@ -349,5 +342,52 @@ private struct FormatPreferenceView: View {
         let target = index + offset
         guard formats.indices.contains(target) else { return }
         formats.swapAt(index, target)
+    }
+}
+
+private struct BlockedUsersSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            if model.settings.soulseek.blockedUsers.isEmpty {
+                ContentUnavailableView("No blocked users", systemImage: "person.slash",
+                                       description: Text("Users you block from Soulseek results appear here."))
+            } else {
+                Section("Blocked users") {
+                    ForEach(model.settings.soulseek.blockedUsers, id: \.self) { name in
+                        LabeledContent(name) {
+                            Button("Unblock") { model.settings.soulseek.blockedUsers.removeAll { $0 == name } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct DeezerSettingsView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Toggle("Enable Deezer", isOn: $model.settings.deezer.enabled)
+                if model.settings.deezer.enabled {
+                    Picker("Quality", selection: $model.settings.deezer.quality) {
+                        ForEach(DeezerQuality.allCases) { Text($0.label).tag($0) }
+                    }
+                    Stepper(value: $model.settings.deezer.maxDownloads, in: 1...5) {
+                        LabeledContent("Downloads at the same time", value: "\(model.settings.deezer.maxDownloads)")
+                    }
+                }
+            } header: {
+                Text("Deezer")
+            } footer: {
+                Text("Downloads tracks from Deezer, available as a fallback in the manual search window.")
+            }
+        }
     }
 }

@@ -157,6 +157,10 @@ import Testing
         let transfer = try JSONDecoder().decode(SlskdTransfer.self, from: Data(json.utf8))
         #expect(transfer.isCompleted && !transfer.isSucceeded)
         #expect(transfer.failureReason.contains("files must be shared"))
+        #expect(SlskdTransfer.known("The wait timed out after 5000 milliseconds (500)") == "the user is not responding")
+        #expect(SlskdTransfer.known("Download reported as failed by remote client") == "the user could not send the file")
+        #expect(SlskdTransfer.known("Transfer aborted: the remote size of 12 does not match expected size 10") == "the user's file has changed since the search")
+        #expect(SlskdTransfer.known("Something else") == nil)
     }
 
     @Test func fillsShareBuffer() throws {
@@ -185,7 +189,9 @@ import Testing
         let all = [peer("mp3", "x.mp3"), peer("flac", "x.flac"), peer("aiff", "x.aiff", free: false)]
         #expect(try users(all, [.aiff, .mp3]) == ["aiff", "flac", "mp3"])
         #expect(try users(all, [.aiff, .mp3], converts: false) == ["aiff", "mp3"])
-        #expect(try users(all, [.aac]) == ["mp3"])
+        // A lossless file can become AAC, never the other way round.
+        #expect(try users(all, [.aac]) == ["mp3", "flac", "aiff"])
+        #expect(try users([peer("mp3", "x.mp3")], [.flac]).isEmpty)
         #expect(try users([peer("loin", "x.aiff", free: false, queue: 300), peer("mp3", "x.mp3")], [.aiff, .mp3]) == ["mp3", "loin"])
     }
 

@@ -35,6 +35,13 @@ struct DownloadItem: Identifiable {
     var completedAt: Date?
     /// File chosen in the manual search: no other one is tried in its place.
     var isChosen = false
+    /// The file is downloaded from Deezer, not Soulseek.
+    var isDeezer = false
+    /// Progress tracking for direct HTTP downloads (Deezer).
+    var directBytes: Int64 = 0
+    var directSize: Int64 = 0
+    /// Parameters for a queued Deezer download, waiting its turn.
+    var deezerPending: DeezerPending?
     /// Fake lossless file kept in case nobody has better.
     var fallback: Fallback?
 
@@ -71,10 +78,16 @@ struct DownloadItem: Identifiable {
         var doubt: String
     }
 
+    struct DeezerPending {
+        var result: DeezerSearchResult
+        var quality: DeezerQuality
+        var cacheFolder: URL
+    }
+
     var current: SlskdPicker.Scored? { sources.indices.contains(source) ? sources[source] : nil }
     var name: String { "\(track.artist) – \(track.title)" }
-    var size: Int64 { transfer?.size ?? current?.file.size ?? 0 }
-    var bytes: Int64 { phase == .done ? size : transfer?.bytesTransferred ?? 0 }
+    var size: Int64 { directSize > 0 ? directSize : transfer?.size ?? current?.file.size ?? 0 }
+    var bytes: Int64 { phase == .done ? size : (directBytes > 0 ? directBytes : transfer?.bytesTransferred ?? 0) }
     var speed: Double { phase == .downloading ? transfer?.averageSpeed ?? 0 : 0 }
     var fraction: Double { size > 0 ? min(1, Double(bytes) / Double(size)) : 0 }
 
@@ -82,7 +95,12 @@ struct DownloadItem: Identifiable {
     var restarted: DownloadItem {
         var item = DownloadItem(id: id, track: track, wantsExtended: wantsExtended)
         item.refused = refused
-        if isChosen {
+        item.isDeezer = isDeezer
+        item.deezerPending = deezerPending
+        if isDeezer && deezerPending != nil {
+            item.isChosen = true
+            item.phase = .queued
+        } else if isChosen {
             item.isChosen = true
             item.sources = sources
             item.phase = .found
@@ -107,6 +125,11 @@ final class DownloadCenter {
     private(set) var isOnline = true
 
     @ObservationIgnored var settings = SoulseekSettings()
+    @ObservationIgnored var deezerMaxDownloads = 1 {
+        didSet { if deezerMaxDownloads > oldValue { startDeezerDownloads() } }
+    }
+    /// Deezer downloads in progress, by `run`.
+    @ObservationIgnored private var deezerTasks: [UUID: Task<Void, Never>] = [:]
     /// Called with the finished download, its file and what casts doubt on its quality.
     @ObservationIgnored var onFinish: (DownloadItem, URL, String?) -> Void = { _, _, _ in }
     /// Called when a track is given up.
@@ -163,7 +186,7 @@ final class DownloadCenter {
     }
 
     private func saveQueue() {
-        let queue = items.filter { $0.phase != .done }.map {
+        let queue = items.filter { $0.phase != .done && !$0.isDeezer }.map {
             QueuedDownload(id: $0.id, track: $0.track, chosen: $0.isChosen ? $0.current : nil, failure: $0.failure,
                            wantsExtended: $0.wantsExtended ? true : nil, refused: $0.refused.isEmpty ? nil : $0.refused)
         }
@@ -204,11 +227,97 @@ final class DownloadCenter {
         startLoop()
     }
 
+    /// Downloads a track from Deezer in the background and delivers it through the normal pipeline.
+    func addDeezer(_ entry: TrackEntry, result: DeezerSearchResult, quality: DeezerQuality, cacheFolder: URL) {
+        if let existing = self[entry.id] {
+            items.removeAll { $0.id == entry.id }
+            if !existing.isFinished { discard(existing) }
+        }
+        var item = DownloadItem(id: entry.id, track: entry.track)
+        item.isChosen = true
+        item.isDeezer = true
+        item.deezerPending = .init(result: result, quality: quality, cacheFolder: cacheFolder)
+        item.phase = .queued
+        items.insert(item, at: 0)
+        saveQueue()
+        startDeezerDownloads()
+    }
+
+    private func startDeezerDownloads() {
+        var active = items.filter { $0.isDeezer && $0.phase == .downloading }.count
+        for item in items where item.isDeezer && item.phase == .queued && active < deezerMaxDownloads {
+            guard let pending = item.deezerPending else { continue }
+            active += 1
+            launchDeezerDownload(item, pending: pending)
+        }
+    }
+
+    private func launchDeezerDownload(_ item: DownloadItem, pending: DownloadItem.DeezerPending) {
+        update(item.id) { $0.phase = .downloading }
+        let run = item.run, id = item.id
+        let result = pending.result, quality = pending.quality, cacheFolder = pending.cacheFolder
+        // A folder of its own: two tracks can have the same name, and the automatic filing must not see an unfinished file.
+        let folder = cacheFolder.appendingPathComponent(UUID().uuidString)
+        deezerTasks[run] = Task {
+            var isDelivered = false
+            defer {
+                deezerTasks[run] = nil
+                if !isDelivered { try? FileManager.default.removeItem(at: folder) }
+            }
+            let maxAttempts = 3
+            var lastError: Error = DeezerDownloadError.networkError
+            for attempt in 1...maxAttempts {
+                if attempt > 1 {
+                    let delay = attempt == 2 ? 5.0 : 15.0
+                    self.log.info(L("Deezer: retrying \(result.artist) \u{2013} \(result.title) in \(Int(delay)) s"))
+                    self.update(id) { $0.directBytes = 0; $0.directSize = 0 }
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard self[id]?.run == run else { return }
+                }
+                do {
+                    let client = DeezerDownloadClient()
+                    let downloadURL = try await client.requestDownload(trackLink: result.deezerLink, quality: quality)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let safe = "\(result.artist) - \(result.title)".replacingOccurrences(of: "/", with: "-")
+                    let destination = folder.appendingPathComponent("\(safe).\(quality.fileExtension)")
+                    FileManager.default.createFile(atPath: destination.path, contents: nil)
+                    try await client.download(downloadURL, to: destination) { received, total in
+                        Task { @MainActor in
+                            guard self[id]?.run == run else { return }
+                            self.update(id) { $0.directBytes = received; $0.directSize = total }
+                        }
+                    }
+                    guard self[id]?.run == run else { return }
+                    self.log.info(L("Deezer: \(result.artist) \u{2013} \(result.title) downloaded"))
+                    self.update(id) { $0.phase = .done }
+                    isDelivered = true
+                    self.onFinish(self[id] ?? item, destination, nil)
+                    self.startDeezerDownloads()
+                    return
+                } catch is CancellationError {
+                    return
+                } catch let error as DeezerDownloadError where attempt < maxAttempts && error.isRetryable {
+                    lastError = error
+                    self.log.warning(L("Deezer: \(result.artist) \u{2013} \(result.title), attempt \(attempt) failed. \(error.localizedDescription)"))
+                    continue
+                } catch {
+                    lastError = error
+                    break
+                }
+            }
+            guard self[id]?.run == run else { return }
+            self.log.error(L("Deezer: \(result.artist) \u{2013} \(result.title) failed. \(lastError.localizedDescription)"))
+            self.update(id) { $0.phase = .failed(lastError.localizedDescription) }
+            self.onFailure(self[id] ?? item)
+            self.startDeezerDownloads()
+        }
+    }
+
     func retry(_ id: String) {
         guard let item = self[id], item.isFinished else { return }
         update(id) { $0 = item.restarted }
         saveQueue()
-        startLoop()
+        if item.isDeezer { startDeezerDownloads() } else { startLoop() }
     }
 
     func cancel(_ id: String) {
@@ -218,6 +327,7 @@ final class DownloadCenter {
         guard !item.isFinished else { return }
         log.info(L("Cancelled: \(item.name)"))
         discard(item)
+        if item.isDeezer { startDeezerDownloads() }
     }
 
     /// Gives up what comes from this user and moves on to the others.
@@ -259,7 +369,7 @@ final class DownloadCenter {
         isEngineReady = false
         loop?.cancel()
         loop = nil
-        for item in items where !item.isFinished {
+        for item in items where !item.isFinished && !item.isDeezer {
             update(item.id) { $0 = item.restarted }
         }
     }
@@ -297,7 +407,7 @@ final class DownloadCenter {
         guard online else { return }
 
         if let next = items.first(where: { $0.phase == .found }),
-           downloadGate.start(active: items.filter(\.isTransferring).count, limit: settings.maxDownloads, cooldown: settings.cooldown) {
+           downloadGate.start(active: items.filter { $0.isTransferring && !$0.isDeezer }.count, limit: settings.maxDownloads, cooldown: settings.cooldown) {
             update(next.id) {
                 $0.phase = .waiting
                 $0.isRequesting = true
@@ -307,7 +417,7 @@ final class DownloadCenter {
         }
         // No need to search long before being able to download: the results would be stale.
         let ahead = items.filter { $0.phase == .found }.count
-        if ahead < settings.maxDownloads, let next = items.first(where: { $0.phase == .queued }),
+        if ahead < settings.maxDownloads, let next = items.first(where: { $0.phase == .queued && !$0.isDeezer }),
            searchGate.start(active: items.filter { $0.phase == .searching }.count, limit: settings.maxSearches, cooldown: settings.cooldown) {
             update(next.id) { $0.phase = .searching }
             Task { await search(next) }
@@ -398,20 +508,20 @@ final class DownloadCenter {
                 log.warning(L("\(item.name): request interrupted by a disconnection, it will be restarted"))
                 update(item.id) { $0.phase = .found; $0.isRequesting = false }
             } else if isCurrent(item) {
-                nextSource(item, reason: error.localizedDescription)
+                nextSource(item, reason: SlskdTransfer.known(error.localizedDescription) ?? error.localizedDescription)
             }
         }
     }
 
     private func refreshTransfers() async {
-        guard items.contains(where: \.isTransferring) else { return }
+        guard items.contains(where: { $0.isTransferring && !$0.isDeezer }) else { return }
         let transfers: [SlskdTransfer]
         do { transfers = try await client.downloads(connection: connection) } catch {
             if !Task.isCancelled { log.warning(L("Download status unreadable: \(error.localizedDescription)")) }
             return
         }
         guard !Task.isCancelled else { return }
-        for item in items where item.isTransferring && !item.isRequesting {
+        for item in items where item.isTransferring && !item.isRequesting && !item.isDeezer {
             let matches = transfers.filter { Self.isTransfer($0, of: item) }
             guard let transfer = matches.first(where: { !$0.isCompleted }) ?? matches.last else {
                 // The list may have been read just before the request arrived.
@@ -498,14 +608,14 @@ final class DownloadCenter {
         guard isCurrent(item) else { return }
         update(item.id) { $0.phase = .done; $0.isRequesting = false; $0.fallback = nil; $0.gotExtended = extended; $0.gotFake = isFake; $0.sender = sender ?? $0.current?.username }
         saveQueue()
-        if let doubt { log.warning("\(item.name) : \(doubt)") }
+        if let doubt { log.warning(L("\(item.name): \(doubt)")) }
         onFinish(self[item.id] ?? item, file, doubt)
     }
 
     /// Files set aside, not to be deleted.
     var heldFiles: [String] { items.compactMap { $0.fallback?.file.path } }
-    /// A check is in progress: its files do not belong to anyone yet.
-    var isBusy: Bool { items.contains(where: \.isRequesting) }
+    /// A check or a Deezer download is in progress: its files do not belong to anyone yet.
+    var isBusy: Bool { items.contains { $0.isRequesting || ($0.isDeezer && $0.phase == .downloading) } }
 
     private func nextSource(_ item: DownloadItem, reason: String) {
         log.warning(L("\(item.name): failed with \(item.current?.username ?? "?"), \(reason)"))
@@ -542,8 +652,12 @@ final class DownloadCenter {
         onFailure(item)
     }
 
-    /// Removes an abandoned transfer from slskd.
+    /// Stops an abandoned download, or removes its transfer from slskd.
     private func discard(_ item: DownloadItem) {
+        if item.isDeezer {
+            deezerTasks[item.run]?.cancel()
+            return
+        }
         guard item.current != nil else { return }
         Task {
             let transfers = (try? await client.downloads(connection: connection)) ?? []

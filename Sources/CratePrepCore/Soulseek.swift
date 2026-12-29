@@ -247,8 +247,18 @@ public struct SlskdTransfer: Decodable, Sendable {
         if has("too many") { return L("refused, too many requests (“\(text)”)") }
         if has("connection closed") || has("connection reset") { return L("connection dropped by the user") }
         if state.contains("Rejected") { return L("refused (“\(text)”)") }
-        if state.contains("TimedOut") || has("timed out") { return L("the user is not responding") }
-        return text.isEmpty ? state : text
+        if state.contains("TimedOut") { return L("the user is not responding") }
+        guard text.isEmpty else { return Self.known(text) ?? text }
+        return state.contains("Cancelled") ? L("the transfer was cancelled") : L("the transfer failed")
+    }
+
+    /// Frequent messages of slskd, which only speaks English; `nil` for the others.
+    public static func known(_ text: String) -> String? {
+        func has(_ words: String) -> Bool { text.localizedCaseInsensitiveContains(words) }
+        if has("timed out") { return L("the user is not responding") }
+        if has("failed by remote client") { return L("the user could not send the file") }
+        if has("remote size") { return L("the user's file has changed since the search") }
+        return nil
     }
 }
 

@@ -12,6 +12,7 @@ struct AppSettings: Codable, Equatable {
     /// Opens rekordbox to have it analyse the new tracks of linked playlists.
     var analysesAutomatically = false
     var soulseek = SoulseekSettings()
+    var deezer = DeezerSettings()
 
     init() {}
 
@@ -25,6 +26,7 @@ struct AppSettings: Codable, Equatable {
         syncsOnLaunch = try box.decodeIfPresent(Bool.self, forKey: .syncsOnLaunch) ?? syncsOnLaunch
         analysesAutomatically = try box.decodeIfPresent(Bool.self, forKey: .analysesAutomatically) ?? analysesAutomatically
         soulseek = try box.decodeIfPresent(SoulseekSettings.self, forKey: .soulseek) ?? soulseek
+        deezer = try box.decodeIfPresent(DeezerSettings.self, forKey: .deezer) ?? deezer
     }
 }
 
@@ -93,6 +95,7 @@ final class AppModel {
             if settings.inbox != oldValue.inbox { watchInbox() }
             let new = settings.soulseek, old = oldValue.soulseek
             downloads.settings = new
+            downloads.deezerMaxDownloads = settings.deezer.maxDownloads
             if new.username != old.username || new.password != old.password
                 || new.cacheFolder != old.cacheFolder || new.sharedFolder != old.sharedFolder
                 || new.sharesBuffer != old.sharesBuffer || new.bufferFolder != old.bufferFolder || new.bufferCount != old.bufferCount {
@@ -101,6 +104,7 @@ final class AppModel {
             if new.sharesPlaylists != old.sharesPlaylists { refreshShares() }
             var others = settings
             others.soulseek = old
+            others.deezer = oldValue.deezer
             others.syncsOnLaunch = oldValue.syncsOnLaunch
             others.analysesAutomatically = oldValue.analysesAutomatically
             if settings.analysesAutomatically, !oldValue.analysesAutomatically {
@@ -140,6 +144,7 @@ final class AppModel {
     @ObservationIgnored private var wantsLibraryScan = false
     @ObservationIgnored private let stateFile: URL
     @ObservationIgnored private var slskdRestart: Task<Void, Never>?
+    @ObservationIgnored private var lateLogin: Task<Void, Never>?
     /// Files downloaded for a specific track, waiting to be analysed (key = entry ID).
     @ObservationIgnored private var delivered: [String: (path: String, date: Date)] = [:]
     /// A track has just been filed: the backup follows once everything is quiet.
@@ -201,6 +206,7 @@ final class AppModel {
         }
         backups.onRestore = { [weak self] old, new in self?.moveKey(from: old, to: new) }
         downloads.settings = settings.soulseek
+        downloads.deezerMaxDownloads = settings.deezer.maxDownloads
         downloads.onFinish = { [weak self] item, file, doubt in
             self?.receive(file.resolvingSymlinksInPath().path, for: item, doubt: doubt)
         }
@@ -210,6 +216,13 @@ final class AppModel {
         let wanted = Set(playlists.flatMap(\.openEntries).filter { $0.state == .missing }.map(\.id)
                          + playlists.flatMap(\.entries).filter { $0.replaces != nil && $0.state.isFiled }.map(\.id))
         downloads.restore { wanted.contains($0) }
+        // Deezer downloads are not resumed: without this, their track would keep waiting for a replacement.
+        for p in playlists.indices {
+            for e in playlists[p].entries.indices where playlists[p].entries[e].replaces != nil
+                && playlists[p].entries[e].state.isFiled && downloads[playlists[p].entries[e].id] == nil {
+                playlists[p].entries[e].replaces = nil
+            }
+        }
         for item in downloads.items where item.failure != nil && !item.isChosen { markNotFound(item.id, keepsDate: true) }
         selection = playlists.first?.id
         refreshVolumes()
@@ -1510,6 +1523,7 @@ final class AppModel {
             slskdStatus = .notInstalled
             return
         }
+        lateLogin?.cancel()
         slskdStatus = .starting
         log.info(L("Starting slskd"))
         do {
@@ -1521,21 +1535,47 @@ final class AppModel {
             try writeSlskdConfig()
             try slskdManager.start()
             try await slskdManager.waitForLogin()
-            await downloads.engineStarted()
-            slskdStatus = .running
-            log.info(L("Connected to Soulseek"))
-            if writtenShares.isEmpty { log.info(L("No shared folder: some users refuse to send their files")) }
-            // A drive may have been plugged in or removed during startup.
-            refreshShares()
-            if s.autoDownload { downloadMissing() }
-            retryNotFound()
+            await soulseekConnected()
         } catch {
             log.error(Self.describe(error))
             slskdStatus = .error(Self.describe(error))
+            if slskdManager.isRunning { waitForLateLogin() }
         }
     }
 
+    /// slskd keeps trying by itself, for example when the Mac starts without a network: the app follows as soon as it succeeds.
+    private func waitForLateLogin() {
+        lateLogin?.cancel()
+        lateLogin = Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self, self.slskdManager.isRunning else { return }
+                let isLoggedIn = await self.slskdManager.isLoggedIn()
+                guard !Task.isCancelled else { return }
+                if isLoggedIn { return await self.soulseekConnected() }
+            }
+        }
+    }
+
+    private func soulseekConnected() async {
+        await downloads.engineStarted()
+        // Soulseek may have been stopped in the meantime.
+        guard slskdManager.isRunning else {
+            downloads.engineStopped()
+            if slskdStatus == .starting { slskdStatus = .error(Self.describe(SlskdStartError.exited(slskdManager.lastLogMessage()))) }
+            return
+        }
+        slskdStatus = .running
+        log.info(L("Connected to Soulseek"))
+        if writtenShares.isEmpty { log.info(L("No shared folder: some users refuse to send their files")) }
+        // A drive may have been plugged in or removed during startup.
+        refreshShares()
+        if settings.soulseek.autoDownload { downloadMissing() }
+        retryNotFound()
+    }
+
     func stopSlskd() {
+        lateLogin?.cancel()
         downloads.engineStopped()
         slskdManager.stop()
         slskdStatus = .stopped
@@ -1640,6 +1680,20 @@ final class AppModel {
         case .missing: break
         }
         downloads.add(entry, choosing: hit)
+    }
+
+    /// Starts a Deezer download in the background via the shared download center.
+    func downloadFromDeezer(_ result: DeezerSearchResult, for search: ManualSearch) {
+        guard let entry = playlist(search.playlistID)?.entries.first(where: { $0.id == search.entry.id }),
+              entry.exclusion == nil else { return }
+        switch entry.state {
+        case .done(let name): update(search.playlistID, entry.id) { $0.replaces = name }
+        case .processing, .ready: return
+        case .review, .failed: reject(entry, in: search.playlistID, isRefusal: false)
+        case .missing: break
+        }
+        // Known to the app as a download: converted to the wanted format, then deleted once filed.
+        downloads.addDeezer(entry, result: result, quality: settings.deezer.quality, cacheFolder: settings.soulseek.doubtfulFolder)
     }
 
     private func downloadMissing() {

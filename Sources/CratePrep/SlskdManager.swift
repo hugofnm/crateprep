@@ -188,6 +188,7 @@ final class SlskdManager: @unchecked Sendable {
     func start() throws {
         guard isInstalled else { throw SlskdInstallError.binaryNotFound }
         stop()
+        stopOrphans()
 
         // Required at startup next to the binary, even without a web interface.
         let fm = FileManager.default
@@ -224,6 +225,28 @@ final class SlskdManager: @unchecked Sendable {
         process = nil
     }
 
+    /// After a crash of the app, its slskd keeps running and prevents any other from starting.
+    /// Only a process without a parent is stopped: the slskd of another open copy of the app is left alone.
+    private func stopOrphans() {
+        // `resolvingSymlinksInPath` would not give the path as the system knows it.
+        guard let real = realpath(binaryURL.path, nil) else { return }
+        defer { free(real) }
+        let path = String(cString: real)
+        func isOrphan(_ pid: pid_t) -> Bool {
+            var info = proc_bsdinfo(), buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_ppid == 1,
+                  proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+            return String(cString: buffer) == path
+        }
+        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+        let orphans = pids.prefix(max(0, count)).filter { $0 > 1 && isOrphan($0) }
+        for pid in orphans { kill(pid, SIGTERM) }
+        for _ in 0..<30 where orphans.contains(where: isOrphan) { usleep(100_000) }
+        for pid in orphans where isOrphan(pid) { kill(pid, SIGKILL) }
+    }
+
     /// Waits until slskd is logged in to the Soulseek server, up to 30 seconds.
     func waitForLogin() async throws {
         for _ in 0..<60 {
@@ -234,7 +257,7 @@ final class SlskdManager: @unchecked Sendable {
         throw SlskdStartError.notLoggedIn(lastLogMessage())
     }
 
-    private func isLoggedIn() async -> Bool {
+    func isLoggedIn() async -> Bool {
         guard let url = URL(string: "\(hostURL)/api/v0/server") else { return false }
         var request = URLRequest(url: url, timeoutInterval: 3)
         request.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
@@ -244,13 +267,13 @@ final class SlskdManager: @unchecked Sendable {
         return server["isLoggedIn"] as? Bool == true
     }
 
-    /// Last warning or last error of the log, otherwise its last line.
+    /// Last warning or last error of the log, otherwise its last line that is not routine information.
     func lastLogMessage() -> String? {
         guard let log = try? String(contentsOf: logURL, encoding: .utf8) else { return nil }
         let lines = log.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let problem = lines.last { line in ["WRN]", "ERR]", "FTL]"].contains { line.contains($0) } }
-        guard let line = problem ?? lines.last else { return nil }
+        guard let line = problem ?? lines.last(where: { line in !["INF]", "DBG]", "VRB]"].contains { line.contains($0) } }) else { return nil }
         // Removes the "[20:15:24 ERR] " prefix.
         guard line.hasPrefix("["), let end = line.firstIndex(of: "]") else { return line }
         return line[line.index(after: end)...].trimmingCharacters(in: .whitespaces)

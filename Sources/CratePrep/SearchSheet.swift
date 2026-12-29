@@ -1,44 +1,79 @@
 import CratePrepCore
 import SwiftUI
 
-/// Soulseek search where the user picks the file.
+/// Manual search where the user picks the file: Soulseek or Deezer tab.
 struct SearchSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     var search: ManualSearch
 
+    private enum Tab: String, CaseIterable { case soulseek = "Soulseek", deezer = "Deezer" }
+
+    @State private var tab = Tab.soulseek
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            Picker("Source", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            switch tab {
+            case .soulseek: SoulseekSearchTab(search: search, dismiss: dismiss)
+            case .deezer: DeezerSearchTab(search: search, dismiss: dismiss)
+            }
+        }
+        .padding(20)
+        .frame(width: 980, height: 600)
+    }
+
+    private var header: some View {
+        let track = search.entry.track
+        return HStack(spacing: 14) {
+            Artwork(track: track, size: 52)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).font(.title2.bold()).lineLimit(1)
+                Text([track.artist, track.duration.map(Self.time)].compactMap { $0 }.joined(separator: " · "))
+                    .foregroundStyle(.secondary).lineLimit(1)
+            }
+            if search.entry.state.isFiled {
+                Spacer()
+                Label("The chosen file will replace the one on the drive", systemImage: "arrow.triangle.2.circlepath").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    static func time(_ seconds: Double) -> String { Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)) }
+}
+
+// MARK: - Soulseek tab
+
+private struct SoulseekSearchTab: View {
+    @Environment(AppModel.self) private var model
+    var search: ManualSearch
+    var dismiss: DismissAction
+
     private enum Phase: Equatable { case idle, searching(Int), done, failed(String) }
 
     @State private var query: String
-    /// Changes with each search started: the previous one stops.
     @State private var run = 0
     @State private var phase = Phase.idle
     @State private var hits: [SoulseekHit] = []
     @State private var order: [KeyPathComparator<SoulseekHit>] = []
     @State private var sureOnly = false
 
-    init(search: ManualSearch) {
+    init(search: ManualSearch, dismiss: DismissAction) {
         self.search = search
+        self.dismiss = dismiss
         _query = State(initialValue: SoulseekQuery.variants(for: search.entry.track).last ?? "")
     }
 
     private var track: Track { search.entry.track }
+    private var isConnected: Bool { model.slskdStatus == .running }
 
     var body: some View {
         let rows = hits.filter { !sureOnly || $0.warnings.isEmpty }
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                Artwork(track: track, size: 52)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title).font(.title2.bold()).lineLimit(1)
-                    Text([track.artist, track.duration.map(Self.time)].compactMap { $0 }.joined(separator: " · "))
-                        .foregroundStyle(.secondary).lineLimit(1)
-                }
-                if search.entry.state.isFiled {
-                    Spacer()
-                    Label("The chosen file will replace the one on the drive", systemImage: "arrow.triangle.2.circlepath").font(.callout).foregroundStyle(.secondary)
-                }
-            }
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 TextField("Search", text: $query, prompt: Text("Artist and title"))
                     .textFieldStyle(.roundedBorder).controlSize(.large).onSubmit(start)
@@ -52,8 +87,6 @@ struct SearchSheet: View {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(20)
-        .frame(width: 980, height: 600)
         .task(id: run) { await launch() }
     }
 
@@ -93,7 +126,7 @@ struct SearchSheet: View {
             }
             .width(56)
             TableColumn("Bitrate", value: \.bitrate) { Text($0.bitrate > 0 ? "\($0.bitrate) kbps" : "–").monospacedDigit() }.width(74)
-            TableColumn("Duration", value: \.length) { Text($0.length > 0 ? Self.time(Double($0.length)) : "–").monospacedDigit() }.width(48)
+            TableColumn("Duration", value: \.length) { Text($0.length > 0 ? SearchSheet.time(Double($0.length)) : "–").monospacedDigit() }.width(48)
             TableColumn("Size", value: \.size) { Text($0.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(66)
             TableColumn("From", value: \.wait) { hit in
                 VStack(alignment: .leading, spacing: 1) {
@@ -122,8 +155,6 @@ struct SearchSheet: View {
             }
         }
     }
-
-    private var isConnected: Bool { model.slskdStatus == .running }
 
     private func blockButton(_ hit: SoulseekHit) -> some View {
         Button("Block \(hit.source.username)") {
@@ -158,6 +189,100 @@ struct SearchSheet: View {
         let sure = hits.filter(\.warnings.isEmpty).count
         return L("\(shown) files · \(sure) without reservations")
     }
+}
 
-    private static func time(_ seconds: Double) -> String { Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)) }
+// MARK: - Deezer tab
+
+private struct DeezerSearchTab: View {
+    @Environment(AppModel.self) private var model
+    var search: ManualSearch
+    var dismiss: DismissAction
+
+    private enum Phase: Equatable {
+        case idle, searching, results, failed(String)
+    }
+
+    @State private var phase = Phase.idle
+    @State private var results: [DeezerSearchResult] = []
+
+    private var track: Track { search.entry.track }
+    private var isEnabled: Bool { model.settings.deezer.enabled }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            switch phase {
+            case .idle:
+                Spacer()
+                if !isEnabled {
+                    ContentUnavailableView("Deezer is disabled", systemImage: "music.quarternote.3",
+                                           description: Text("Enable Deezer in the settings."))
+                } else {
+                    Button(action: startSearch) {
+                        Label("Search “\(track.artist) – \(track.title)” on Deezer", systemImage: "magnifyingglass")
+                    }
+                    .controlSize(.large)
+                }
+                Spacer()
+            case .searching:
+                Spacer()
+                ProgressView("Searching on Deezer\u{2026}")
+                Spacer()
+            case .results:
+                resultsList
+            case .failed(let message):
+                Spacer()
+                ContentUnavailableView("Search failed", systemImage: "exclamationmark.triangle", description: Text(message))
+                Button("Try Again", action: startSearch).controlSize(.large)
+                Spacer()
+            }
+            HStack {
+                if phase == .results {
+                    Text("\(results.count) results").font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+    }
+
+    private var resultsList: some View {
+        List(results, id: \.trackId) { result in
+            HStack(spacing: 12) {
+                Button { startDownload(result) } label: {
+                    Image(systemName: "arrow.down.circle").font(.title3)
+                }
+                .buttonStyle(.borderless).help("Download this track")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(result.title).fontWeight(.medium).lineLimit(1)
+                    Text(verbatim: result.album.isEmpty ? result.artist : "\(result.artist) · \(result.album)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if result.duration > 0 {
+                    Text(SearchSheet.time(Double(result.duration))).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .listStyle(.plain)
+    }
+
+    private func startSearch() {
+        phase = .searching
+        Task {
+            do {
+                let client = DeezerDownloadClient()
+                let found = try await client.search(artist: track.artist, title: track.title)
+                guard !found.isEmpty else { throw DeezerDownloadError.notFound }
+                results = Array(found.prefix(5))
+                phase = .results
+            } catch {
+                phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func startDownload(_ result: DeezerSearchResult) {
+        model.downloadFromDeezer(result, for: search)
+        dismiss()
+    }
 }

@@ -141,7 +141,9 @@ private struct DownloadRow: View {
         } else {
             parts.append(item.shortStatus)
         }
-        if !item.isFinished, let source = item.current {
+        if item.isDeezer {
+            parts.append("Deezer")
+        } else if !item.isFinished, let source = item.current {
             let format = source.file.fileExtension.uppercased()
             if item.isExtendedSource { parts.append(L("Extended version")) }
             parts.append(source.conversion.map { L("\(format) to convert to \($0.label), from \(source.username)") } ?? L("\(format) from \(source.username)"))

@@ -7,8 +7,8 @@ extension AudioPreference {
         case .aiff: [.flac, .wav]
         case .wav: [.flac, .aiff]
         case .flac: [.aiff, .wav]
-        case .mp3: AudioConverter.mp3Encoder == nil ? [] : [.aac]
-        case .aac: [.mp3]
+        case .mp3: AudioConverter.mp3Encoder == nil ? [] : [.aac, .flac, .aiff, .wav]
+        case .aac: [.mp3, .flac, .aiff, .wav]
         }
     }
 
